@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:file_selector/file_selector.dart';
 import 'package:dart_cast/dart_cast.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
@@ -31,11 +32,16 @@ import 'pgs_sup_decoder.dart';
 
 Future<void> _restoreStereoAudioOutput(Player player) async {
   try {
-    await player.setVolume(100.0);
+    await player.setVolume(_audiblePlayerVolume(100.0));
     await (player.platform as dynamic).setProperty('audio-channels', 'stereo');
   } catch (_) {
     // Some desktop/test backends do not expose mpv audio properties.
   }
+}
+
+double _audiblePlayerVolume(double volume) {
+  if (!volume.isFinite || volume <= 0) return 100.0;
+  return volume.clamp(1.0, 100.0).toDouble();
 }
 
 class PlayerScreen extends ConsumerStatefulWidget {
@@ -46,7 +52,8 @@ class PlayerScreen extends ConsumerStatefulWidget {
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
 }
 
-class _PlayerScreenState extends ConsumerState<PlayerScreen> {
+class _PlayerScreenState extends ConsumerState<PlayerScreen>
+    with WidgetsBindingObserver {
   static const _pipChannel = MethodChannel('com.novaplay/player');
   late final Player player;
   late final VideoController controller;
@@ -58,6 +65,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<bool>? _completionSubscription;
   StreamSubscription<Duration>? _positionSubscription;
+  StreamSubscription<String>? _errorSubscription;
   bool controlsVisible = true;
   bool locked = false;
   bool _hudVisible = false;
@@ -130,6 +138,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   late int _queueIndex;
   bool _queueTransitioning = false;
   bool _playerDisposed = false;
+  bool _audioRecoveryInProgress = false;
+  bool _resumeAfterAudioFocus = false;
+  bool _wasPlaying = false;
+  bool _audioFocusRequested = false;
   Timer? _queueIndicatorTimer;
   Timer? _sleepTimer;
   Duration? _sleepRemaining;
@@ -146,6 +158,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _queue = _resolveQueue();
     _queueIndex = _queue.indexWhere((item) => item.id == widget.file.id);
     if (_queueIndex < 0) _queueIndex = 0;
@@ -207,7 +220,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
     });
     _playingSubscription = player.stream.playing.listen((playing) {
-      if (!playing) _saveResumePosition();
+      if (playing) {
+        _wasPlaying = true;
+        unawaited(_requestAndroidAudioFocus());
+      } else {
+        if (_wasPlaying) {
+          _wasPlaying = false;
+          if (!_resumeAfterAudioFocus && !_audioRecoveryInProgress) {
+            unawaited(_abandonAndroidAudioFocus());
+          }
+        }
+        _saveResumePosition();
+      }
       unawaited(_updatePipState(playing));
     });
     _completionSubscription = player.stream.completed.listen((completed) {
@@ -216,11 +240,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _playQueueOffset(1, automatic: true);
     });
     _positionSubscription = player.stream.position.listen(_onPlaybackPosition);
+    _errorSubscription = player.stream.error.listen((message) {
+      unawaited(_recoverAudioOutput(message));
+    });
     _resumeSaveTimer = Timer.periodic(
       const Duration(seconds: 2),
       (_) => _saveResumePosition(),
     );
     _armControlsTimer();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && player.state.playing) {
+      unawaited(_restoreAndroidAudioOutput());
+    }
   }
 
   List<VideoFile> _resolveQueue() {
@@ -237,7 +271,105 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     return byId.values.toList();
   }
 
+  Future<void> _configureAndroidAudioPipeline() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    final platform = player.platform;
+    if (platform is! NativePlayer) return;
+    const properties = <MapEntry<String, String>>[
+      MapEntry('ao', 'audiotrack,opensles'),
+      MapEntry('audio-fallback-to-null', 'no'),
+      MapEntry('audio-stream-silence', 'no'),
+      MapEntry('gapless-audio', 'no'),
+    ];
+    for (final property in properties) {
+      try {
+        await platform.setProperty(property.key, property.value);
+      } catch (_) {
+        // Continue applying the remaining output safeguards independently.
+      }
+    }
+  }
+
+  Future<void> _requestAndroidAudioFocus() async {
+    if (defaultTargetPlatform != TargetPlatform.android || _playerDisposed) {
+      return;
+    }
+    try {
+      _audioFocusRequested =
+          await _pipChannel.invokeMethod<bool>('requestAudioFocus') ?? false;
+    } catch (_) {
+      _audioFocusRequested = false;
+    }
+  }
+
+  Future<void> _abandonAndroidAudioFocus() async {
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        !_audioFocusRequested) {
+      return;
+    }
+    _audioFocusRequested = false;
+    try {
+      await _pipChannel.invokeMethod<bool>('abandonAudioFocus');
+    } catch (_) {
+      // Audio focus is best-effort during teardown and platform changes.
+    }
+  }
+
+  Future<void> _restoreAndroidAudioOutput() async {
+    if (defaultTargetPlatform != TargetPlatform.android || _playerDisposed) {
+      return;
+    }
+    await _requestAndroidAudioFocus();
+    await _configureAndroidAudioPipeline();
+    try {
+      await player.setVolume(_audiblePlayerVolume(player.state.volume));
+    } catch (_) {
+      // A resumed player may still be initializing its native audio sink.
+    }
+  }
+
+  Future<void> _recoverAudioOutput(String message) async {
+    final error = message.toLowerCase();
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        _playerDisposed ||
+        _audioRecoveryInProgress ||
+        !player.state.playing ||
+        !RegExp(r'audio|audiotrack|ao/|underrun').hasMatch(error)) {
+      return;
+    }
+    _audioRecoveryInProgress = true;
+    final wasPlaying = player.state.playing;
+    final position = player.state.position;
+    final volume = _audiblePlayerVolume(player.state.volume);
+    final activeTrack = player.state.track.audio;
+    try {
+      await player.pause();
+      await _configureAndroidAudioPipeline();
+      try {
+        await player.setAudioTrack(activeTrack);
+      } catch (_) {
+        // A position restore below still resets the active decoder/output path.
+      }
+      try {
+        await player.seek(position);
+      } catch (_) {}
+      try {
+        await player.setVolume(volume);
+      } catch (_) {}
+      if (wasPlaying && mounted && !_playerDisposed) {
+        await _requestAndroidAudioFocus();
+        await player.play();
+      }
+    } catch (_) {
+      // Recovery must not surface an additional playback error to the user.
+    } finally {
+      _audioRecoveryInProgress = false;
+    }
+  }
+
   Future<void> _openMediaAndRestoreResume() async {
+    await _configureAndroidAudioPipeline();
+    await _requestAndroidAudioFocus();
     final history = await resumeRepository.readPlaybackHistory();
     final savedPosition = _resumePositionFor(_currentFile, history);
     final playlist = Playlist(
@@ -352,13 +484,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         .toList(growable: false);
     if (tracks.isEmpty) {
       try {
-        await player.stream.tracks
-            .firstWhere(
-              (state) => state.subtitle.any(
+        final tracksReady = Completer<void>();
+        final tracksSubscription = player.stream.tracks.listen((state) {
+          if (state.subtitle.any(
                 (track) => track.id != 'no' && track.id != 'auto',
-              ),
-            )
-            .timeout(const Duration(milliseconds: 1200));
+              ) &&
+              !tracksReady.isCompleted) {
+            tracksReady.complete();
+          }
+        });
+        try {
+          await tracksReady.future.timeout(const Duration(milliseconds: 1200));
+        } finally {
+          await tracksSubscription.cancel();
+        }
       } catch (_) {
         // Media with no embedded captions should not block video startup.
       }
@@ -838,7 +977,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Future<void> _stopAndClose() async {
     await _saveResumePosition(updateLibrary: false);
     _resumeRestored = false;
-    await player.stop();
     await _releasePlayerResources();
     if (mounted) Navigator.of(context).pop();
   }
@@ -847,11 +985,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (_playerDisposed) return;
     _playerDisposed = true;
     try {
-      await player.pause();
+      await _embeddedSubtitleSubscription?.cancel();
+    } catch (_) {}
+    try {
+      await _positionSubscription?.cancel();
+    } catch (_) {}
+    try {
+      await _errorSubscription?.cancel();
+    } catch (_) {}
+    try {
+      await _playingSubscription?.cancel();
+    } catch (_) {}
+    try {
+      await _completionSubscription?.cancel();
+    } catch (_) {}
+    try {
+      await player.stop();
     } catch (_) {}
     try {
       await player.dispose();
     } catch (_) {}
+    await _abandonAndroidAudioFocus();
   }
 
   Future<void> _restartFromBeginning() async {
@@ -1554,8 +1708,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       try {
         await _dubbingTts.setLanguage(_selectedSubtitleLanguage.code);
       } catch (_) {}
-      _dubbingRestorationVolume ??= player.state.volume;
-      await player.setVolume((_dubbingRestorationVolume! * .25).clamp(0, 100));
+      _dubbingRestorationVolume ??= _audiblePlayerVolume(player.state.volume);
+      await player.setVolume(
+        _audiblePlayerVolume((_dubbingRestorationVolume! * .25).clamp(1, 100)),
+      );
       final speechCompleter = Completer<void>();
       _dubbingSpeechCompleter = speechCompleter;
       _dubbingSpeechActive = true;
@@ -1582,7 +1738,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _dubbingRestorationVolume = null;
     if (volume == null || _playerDisposed) return;
     try {
-      await player.setVolume(volume);
+      await player.setVolume(_audiblePlayerVolume(volume));
     } catch (_) {}
   }
 
@@ -2006,10 +2162,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       unawaited(_restoreDubbingVolume());
     }
     _sensorSubscription?.cancel();
-    _embeddedSubtitleSubscription?.cancel();
-    _positionSubscription?.cancel();
-    _playingSubscription?.cancel();
-    _completionSubscription?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _pipChannel.setMethodCallHandler(null);
     _queueIndicatorTimer?.cancel();
     _sleepTimer?.cancel();
@@ -2762,6 +2915,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   Future<void> _handlePipCall(MethodCall call) async {
+    if (call.method == 'audioFocusChanged') {
+      final focusChange = call.arguments is int
+          ? call.arguments as int
+          : null;
+      if (focusChange == -2 && player.state.playing) {
+        _resumeAfterAudioFocus = true;
+        await player.pause();
+      } else if (focusChange == -1) {
+        _resumeAfterAudioFocus = false;
+        if (player.state.playing) await player.pause();
+        await _abandonAndroidAudioFocus();
+      } else if (focusChange == 1 && mounted && !_playerDisposed) {
+        if (_resumeAfterAudioFocus) {
+          _resumeAfterAudioFocus = false;
+          await _restoreAndroidAudioOutput();
+          await player.play();
+        } else if (player.state.playing) {
+          await _restoreAndroidAudioOutput();
+        }
+      }
+      // Android automatically ducks this media focus request when appropriate.
+      return;
+    }
     if (call.method != 'pipAction' || call.arguments != 'play_pause') {
       return;
     }

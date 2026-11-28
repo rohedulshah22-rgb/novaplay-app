@@ -20,10 +20,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.BatteryManager
+import android.os.Handler
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.media.MediaScannerConnection
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.util.Rational
@@ -59,6 +63,10 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var notificationTapPending = false
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        runOnUiThread { playerChannel?.invokeMethod("audioFocusChanged", focusChange) }
+    }
     private var pipEnabled = false
     private var pipPlaying = true
     private var pipWidth = 16
@@ -94,6 +102,8 @@ class MainActivity : AudioServiceFragmentActivity() {
                 )
                 "setPipState" -> setPipState(call, result)
                 "setAudioEffects" -> setAudioEffects(call, result)
+                "requestAudioFocus" -> requestPlayerAudioFocus(result)
+                "abandonAudioFocus" -> abandonPlayerAudioFocus(result)
                 else -> result.notImplemented()
             }
         }
@@ -117,6 +127,50 @@ class MainActivity : AudioServiceFragmentActivity() {
                 "deleteMedia" -> deleteMedia(call, result)
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestPlayerAudioFocus(result: MethodChannel.Result) {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val focusResult = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build(),
+                )
+                .setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(audioFocusChangeListener, Handler(mainLooper))
+                .build()
+                .also { audioFocusRequest = it }
+            audioManager.requestAudioFocus(request)
+        } else {
+            audioManager.requestAudioFocus(
+                audioFocusChangeListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN,
+            )
+        }
+        result.success(focusResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun abandonPlayerAudioFocus(result: MethodChannel.Result) {
+        releasePlayerAudioFocus()
+        result.success(true)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun releasePlayerAudioFocus() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        } else {
+            audioManager.abandonAudioFocus(audioFocusChangeListener)
         }
     }
 
@@ -909,6 +963,7 @@ class MainActivity : AudioServiceFragmentActivity() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(pipActionReceiver) }
+        runCatching { releasePlayerAudioFocus() }
         pipEnabled = false
         executor.shutdownNow()
         super.onDestroy()

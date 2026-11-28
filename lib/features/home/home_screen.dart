@@ -688,7 +688,7 @@ class _Header extends StatelessWidget {
           ),
           SizedBox(width: 6),
           Text(
-            'v1.1.8',
+            'v1.1.9',
             style: TextStyle(
               color: NovaColors.muted,
               fontSize: 10,
