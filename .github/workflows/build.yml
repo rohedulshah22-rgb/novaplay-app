@@ -54,6 +54,7 @@ jobs:
 
           mapfile -d '' plugin_gradles < <(find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -path '*/android/build.gradle' ! -path '*/example/*' -print0)
           sdk_patches=0
+          sdk_already_updated=0
           for dependency_gradle in "${plugin_gradles[@]}"; do
             if grep -Eq 'compileSdkVersion[[:space:]]+33' "$dependency_gradle"; then
               sed -i 's/compileSdkVersion 33/compileSdkVersion 37/g' "$dependency_gradle"
@@ -63,12 +64,11 @@ jobs:
               fi
               echo "Patched plugin compile SDK: $dependency_gradle"
               sdk_patches=$((sdk_patches + 1))
+            elif grep -Eq 'compileSdkVersion[[:space:]]+37' "$dependency_gradle"; then
+              sdk_already_updated=$((sdk_already_updated + 1))
             fi
           done
-          if [ "$sdk_patches" -eq 0 ]; then
-            echo "No Android plugin compileSdkVersion 33 declarations were found to patch."
-            exit 1
-          fi
+          echo "Patched $sdk_patches plugin(s); $sdk_already_updated already target compileSdkVersion 37."
 
       - name: Build Release APK
         run: |
