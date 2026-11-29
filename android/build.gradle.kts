@@ -29,13 +29,6 @@ subprojects {
             }
         }
     }
-    if (project.path == ":ffmpeg_kit_audio_flutter") {
-        plugins.withId("com.android.library") {
-            extensions.configure<LibraryExtension> {
-                compileSdk = 37
-            }
-        }
-    }
 }
 
 tasks.register<Delete>("clean") {

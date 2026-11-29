@@ -52,6 +52,22 @@ jobs:
           fi
           echo "Patched legacy Android Gradle script: $plugin_gradle"
 
+          ffmpeg_gradle="$(find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -path '*/ffmpeg_kit_audio_flutter-*/android/build.gradle' -print -quit)"
+          if [ -z "$ffmpeg_gradle" ]; then
+            echo "Could not locate ffmpeg_kit_audio_flutter's Android Gradle script."
+            exit 1
+          fi
+          if ! grep -Eq 'compileSdkVersion[[:space:]]+33' "$ffmpeg_gradle"; then
+            echo "Expected compileSdkVersion 33 declaration was not found: $ffmpeg_gradle"
+            exit 1
+          fi
+          sed -i 's/compileSdkVersion 33/compileSdkVersion 37/' "$ffmpeg_gradle"
+          if ! grep -Eq 'compileSdkVersion[[:space:]]+37' "$ffmpeg_gradle"; then
+            echo "Failed to update ffmpeg_kit_audio_flutter compile SDK: $ffmpeg_gradle"
+            exit 1
+          fi
+          echo "Patched ffmpeg_kit_audio_flutter compile SDK: $ffmpeg_gradle"
+
       - name: Build Release APK
         run: |
           set +e
