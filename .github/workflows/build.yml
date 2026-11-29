@@ -33,9 +33,13 @@ jobs:
 
       - name: Patch legacy video_thumbnail Gradle configuration
         run: |
-          plugin_gradle="$(find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -path '*/video_thumbnail-*/android/build.gradle' -print -quit)"
+          plugin_gradle="$(find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -path '*/video_thumbnail-*/android/build.gradle' ! -path '*/example/*' -print -quit)"
           if [ -z "$plugin_gradle" ]; then
             echo "Could not locate video_thumbnail's Android Gradle script."
+            exit 1
+          fi
+          if [[ "$plugin_gradle" == */example/* ]]; then
+            echo "Refusing to patch video_thumbnail's example app: $plugin_gradle"
             exit 1
           fi
           sed -i \
