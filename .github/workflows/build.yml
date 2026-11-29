@@ -31,6 +31,18 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Patch legacy video_thumbnail Gradle configuration
+        run: |
+          plugin_gradle="$(find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -path '*/video_thumbnail-*/android/build.gradle' -print -quit)"
+          if [ -z "$plugin_gradle" ]; then
+            echo "Could not locate video_thumbnail's Android Gradle script."
+            exit 1
+          fi
+          sed -i \
+            -e "/classpath 'com.android.tools.build:gradle:4.1.0'/d" \
+            -e 's/jcenter()/mavenCentral()/g' \
+            "$plugin_gradle"
+
       - name: Build Release APK
         run: |
           set +e
