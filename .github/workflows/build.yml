@@ -68,6 +68,22 @@ jobs:
           fi
           echo "Patched ffmpeg_kit_audio_flutter compile SDK: $ffmpeg_gradle"
 
+          audio_query_gradle="$(find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -path '*/on_audio_query_android-*/android/build.gradle' ! -path '*/example/*' -print -quit)"
+          if [ -z "$audio_query_gradle" ]; then
+            echo "Could not locate on_audio_query_android's Android Gradle script."
+            exit 1
+          fi
+          if ! grep -Eq 'compileSdkVersion[[:space:]]+33' "$audio_query_gradle"; then
+            echo "Expected compileSdkVersion 33 declaration was not found: $audio_query_gradle"
+            exit 1
+          fi
+          sed -i 's/compileSdkVersion 33/compileSdkVersion 37/' "$audio_query_gradle"
+          if ! grep -Eq 'compileSdkVersion[[:space:]]+37' "$audio_query_gradle"; then
+            echo "Failed to update on_audio_query_android compile SDK: $audio_query_gradle"
+            exit 1
+          fi
+          echo "Patched on_audio_query_android compile SDK: $audio_query_gradle"
+
       - name: Build Release APK
         run: |
           set +e
