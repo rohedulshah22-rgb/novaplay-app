@@ -65,7 +65,9 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var bassBoost: BassBoost? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        runOnUiThread { playerChannel?.invokeMethod("audioFocusChanged", focusChange) }
+        runCatching {
+            runOnUiThread { playerChannel?.invokeMethod("audioFocusChanged", focusChange) }
+        }
     }
     private var pipEnabled = false
     private var pipPlaying = true
@@ -132,45 +134,57 @@ class MainActivity : AudioServiceFragmentActivity() {
 
     @Suppress("DEPRECATION")
     private fun requestPlayerAudioFocus(result: MethodChannel.Result) {
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val focusResult = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                        .build(),
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: throw IllegalStateException("AudioManager is unavailable")
+            val focusResult = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build(),
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener, Handler(mainLooper))
+                    .build()
+                    .also { audioFocusRequest = it }
+                audioManager.requestAudioFocus(request)
+            } else {
+                audioManager.requestAudioFocus(
+                    audioFocusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN,
                 )
-                .setAcceptsDelayedFocusGain(false)
-                .setWillPauseWhenDucked(false)
-                .setOnAudioFocusChangeListener(audioFocusChangeListener, Handler(mainLooper))
-                .build()
-                .also { audioFocusRequest = it }
-            audioManager.requestAudioFocus(request)
-        } else {
-            audioManager.requestAudioFocus(
-                audioFocusChangeListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
+            }
+            result.success(focusResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        } catch (error: Throwable) {
+            runCatching {
+                result.error("AUDIO_FOCUS_FAILED", error.message ?: "Unable to request audio focus", null)
+            }
         }
-        result.success(focusResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
     }
 
     @Suppress("DEPRECATION")
     private fun abandonPlayerAudioFocus(result: MethodChannel.Result) {
         releasePlayerAudioFocus()
-        result.success(true)
+        runCatching { result.success(true) }
     }
 
     @Suppress("DEPRECATION")
     private fun releasePlayerAudioFocus() {
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
-        } else {
-            audioManager.abandonAudioFocus(audioFocusChangeListener)
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                audioManager.abandonAudioFocus(audioFocusChangeListener)
+            }
+        } catch (error: Throwable) {
+            android.util.Log.w("NovaPlay", "Failed to release audio focus safely", error)
         }
     }
 
