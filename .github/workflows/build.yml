@@ -42,11 +42,16 @@ jobs:
             -e "/classpath 'com.android.tools.build:gradle:4.1.0'/d" \
             -e 's/jcenter()/mavenCentral()/g' \
             "$plugin_gradle"
+          if grep -Eq "jcenter\(\)|classpath 'com.android.tools.build:gradle:4.1.0'" "$plugin_gradle"; then
+            echo "The legacy video_thumbnail Gradle declarations were not removed: $plugin_gradle"
+            exit 1
+          fi
+          echo "Patched legacy Android Gradle script: $plugin_gradle"
 
       - name: Build Release APK
         run: |
           set +e
-          flutter build apk --release
+          flutter build apk --release --no-pub
           flutter_status=$?
           set -e
           apk_path="build/app/outputs/flutter-apk/app-release.apk"
@@ -68,7 +73,7 @@ jobs:
       - name: Build Release AAB
         run: |
           set +e
-          flutter build appbundle --release
+          flutter build appbundle --release --no-pub
           bundle_status=$?
           set -e
           bundle_path="build/app/outputs/bundle/release/app-release.aab"
