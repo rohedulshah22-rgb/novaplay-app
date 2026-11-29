@@ -52,7 +52,7 @@ jobs:
           fi
           echo "Patched legacy Android Gradle script: $plugin_gradle"
 
-          ffmpeg_gradle="$(find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -path '*/ffmpeg_kit_audio_flutter-*/android/build.gradle' -print -quit)"
+          ffmpeg_gradle="$(find "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev" -path '*/ffmpeg_kit_audio_flutter-*/android/build.gradle' ! -path '*/example/*' -print -quit)"
           if [ -z "$ffmpeg_gradle" ]; then
             echo "Could not locate ffmpeg_kit_audio_flutter's Android Gradle script."
             exit 1
