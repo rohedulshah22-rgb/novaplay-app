@@ -29,6 +29,8 @@ import 'cast_service.dart';
 import 'precision_scrubber.dart';
 import 'pgs_subtitle_service.dart';
 import 'pgs_sup_decoder.dart';
+import 'hallprint_fix_controller.dart';
+import 'hallprint_fix_sheet.dart';
 
 Future<void> _restoreStereoAudioOutput(Player player) async {
   try {
@@ -57,6 +59,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   static const _pipChannel = MethodChannel('com.novaplay/player');
   late final Player player;
   late final VideoController controller;
+  late final HallprintFixController _hallprintFixController;
   Timer? _hideTimer;
   Timer? _statusTimer;
   Timer? _seekIndicatorTimer;
@@ -163,6 +166,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _queueIndex = _queue.indexWhere((item) => item.id == widget.file.id);
     if (_queueIndex < 0) _queueIndex = 0;
     player = Player(configuration: const PlayerConfiguration(pitch: true));
+    _hallprintFixController = HallprintFixController(
+      player,
+      onError: _showHallprintFixError,
+    );
     controller = VideoController(
       player,
       configuration: const VideoControllerConfiguration(
@@ -998,6 +1005,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } catch (_) {}
     try {
       await _completionSubscription?.cancel();
+    } catch (_) {}
+    try {
+      await _hallprintFixController.dispose();
     } catch (_) {}
     try {
       await player.stop();
@@ -3010,10 +3020,40 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               value: value,
               updateSheet: (next) => setSheetState(() => dubbingEnabled = next),
             ),
+            onHallprintFix: () {
+              Navigator.of(context).pop();
+              Future<void>.delayed(const Duration(milliseconds: 180), () {
+                if (mounted) _showHallprintFixSheet();
+              });
+            },
           ),
         );
       },
     );
+  }
+
+  void _showHallprintFixSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.black.withValues(alpha: .75),
+      barrierColor: Colors.transparent,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => HallprintFixSheet(controller: _hallprintFixController),
+    );
+  }
+
+  void _showHallprintFixError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
+      );
   }
 
   void _showEmbeddedSubtitleTracks() {
@@ -3899,6 +3939,7 @@ class _PlayerOptions extends StatelessWidget {
     required this.onAiDubbingChanged,
     required this.sleepTimerLabel,
     required this.onSleepTimer,
+    required this.onHallprintFix,
   });
   final Player player;
   final VoidCallback onSubtitle;
@@ -3908,11 +3949,23 @@ class _PlayerOptions extends StatelessWidget {
   final ValueChanged<bool> onAiDubbingChanged;
   final String sleepTimerLabel;
   final VoidCallback onSleepTimer;
+  final VoidCallback onHallprintFix;
   @override
   Widget build(BuildContext context) {
     final landscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
     final actions = <Widget>[
+      ListTile(
+        dense: landscape,
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(
+          Icons.auto_fix_high_rounded,
+          color: NovaColors.cyan,
+        ),
+        title: const Text('CAM / Hallprint Fix'),
+        subtitle: const Text('Optional live audio and dark-scene controls'),
+        onTap: onHallprintFix,
+      ),
       SwitchListTile.adaptive(
         dense: landscape,
         contentPadding: EdgeInsets.zero,
