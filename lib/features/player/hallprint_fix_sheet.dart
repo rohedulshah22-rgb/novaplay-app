@@ -101,6 +101,16 @@ class HallprintFixSheet extends StatelessWidget {
                         )
                       : null,
                 ),
+                if (state.audioStatus != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    state.audioStatus!,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: .78),
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

@@ -3012,7 +3012,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             ),
             onSubtitle: _showEmbeddedSubtitleTracks,
             onDialogueEnhancerChanged: (value) async {
-              if (value != dialogueEnhancer) await _toggleDialogueEnhancer();
+              if (value != dialogueEnhancer) {
+                if (value) {
+                  await _hallprintFixController.suspendAudioForDialogueBoost();
+                }
+                await _toggleDialogueEnhancer();
+              }
               setSheetState(() => dialogueEnabled = dialogueEnhancer);
             },
             onAiDubbingChanged: (value) => _handleAiDubbingToggle(
@@ -3049,8 +3054,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       ?..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text(message),
+          content: Text(message, style: const TextStyle(color: Colors.white)),
           behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xE61E1E1E),
           duration: const Duration(seconds: 3),
         ),
       );

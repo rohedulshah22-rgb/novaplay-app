@@ -9,18 +9,22 @@ class HallprintFixState {
     this.hallNoiseCleanerEnabled = false,
     this.screamLimiterEnabled = false,
     this.darkSceneClarityEnabled = false,
+    this.audioStatus,
   });
 
   final bool enabled;
   final bool hallNoiseCleanerEnabled;
   final bool screamLimiterEnabled;
   final bool darkSceneClarityEnabled;
+  final String? audioStatus;
 
   HallprintFixState copyWith({
     bool? enabled,
     bool? hallNoiseCleanerEnabled,
     bool? screamLimiterEnabled,
     bool? darkSceneClarityEnabled,
+    String? audioStatus,
+    bool clearAudioStatus = false,
   }) => HallprintFixState(
     enabled: enabled ?? this.enabled,
     hallNoiseCleanerEnabled:
@@ -28,6 +32,7 @@ class HallprintFixState {
     screamLimiterEnabled: screamLimiterEnabled ?? this.screamLimiterEnabled,
     darkSceneClarityEnabled:
         darkSceneClarityEnabled ?? this.darkSceneClarityEnabled,
+    audioStatus: clearAudioStatus ? null : audioStatus ?? this.audioStatus,
   );
 }
 
@@ -48,6 +53,14 @@ class HallprintFixController {
     'gamma': '14',
   };
 
+  static const String _cleanerPrimary =
+      'highpass=f=120,lowpass=f=7500,equalizer=f=2400:t=o:w=1.4:g=3.5';
+  static const String _cleanerFallback = 'highpass=f=120,lowpass=f=7500';
+  static const String _limiterPrimary =
+      'acompressor=threshold=0.08:ratio=4.5:attack=5:release=140,'
+      'alimiter=limit=0.82:attack=2:release=40';
+  static const String _limiterFallback = 'dynaudnorm=f=150:g=15:p=0.85';
+
   final Player _player;
   final ValueChanged<String> onError;
   final ValueNotifier<HallprintFixState> state = ValueNotifier(
@@ -61,10 +74,16 @@ class HallprintFixController {
   bool _audioPropertyWasSet = false;
   bool _disposed = false;
   bool _handlingAudioError = false;
+  bool _applyingAudioFilter = false;
+  int _filterTier = 0;
 
   NativePlayer? get _nativePlayer => _player.platform is NativePlayer
       ? _player.platform as NativePlayer
       : null;
+
+  bool get hasAudioFiltersEnabled =>
+      _audioPropertyWasSet &&
+      (state.value.hallNoiseCleanerEnabled || state.value.screamLimiterEnabled);
 
   Future<void> setEnabled(bool enabled) async {
     if (!enabled) {
@@ -76,13 +95,23 @@ class HallprintFixController {
 
   Future<void> setHallNoiseCleanerEnabled(bool enabled) async {
     if (enabled && !state.value.enabled) return;
-    _updateState(state.value.copyWith(hallNoiseCleanerEnabled: enabled));
+    _updateState(
+      state.value.copyWith(
+        hallNoiseCleanerEnabled: enabled,
+        clearAudioStatus: true,
+      ),
+    );
     await _applyAudioFilters();
   }
 
   Future<void> setScreamLimiterEnabled(bool enabled) async {
     if (enabled && !state.value.enabled) return;
-    _updateState(state.value.copyWith(screamLimiterEnabled: enabled));
+    _updateState(
+      state.value.copyWith(
+        screamLimiterEnabled: enabled,
+        clearAudioStatus: true,
+      ),
+    );
     await _applyAudioFilters();
   }
 
@@ -96,55 +125,180 @@ class HallprintFixController {
     }
   }
 
-  Future<void> _applyAudioFilters() async {
-    final current = state.value;
-    final filters = <String>[];
-    if (current.enabled && current.hallNoiseCleanerEnabled) {
-      filters.add(
-        'highpass=f=120,lowpass=f=7500,'
-        'equalizer=f=2400:width_type=o:width=1.4:g=3.5',
-      );
-    }
-    if (current.enabled && current.screamLimiterEnabled) {
-      filters.add(
-        'acompressor=threshold=-22dB:ratio=4.5:attack=5:release=140,'
-        'alimiter=limit=0.82:attack=2:release=40',
-      );
-    }
-
-    if (filters.isEmpty && !_audioPropertyWasSet) return;
-    final native = _nativePlayer;
-    if (native == null) {
-      await _failAudioApplication('Native mpv audio filters are unavailable.');
-      return;
-    }
-
-    try {
-      final filterString = filters.isEmpty
-          ? ''
-          : 'lavfi=[${filters.join(',')}]';
-      await native.setProperty('af', filterString);
-      _audioPropertyWasSet = filters.isNotEmpty;
-    } catch (error) {
-      await _failAudioApplication(
-        'Hallprint audio filters could not be applied: $error',
-      );
-    }
-  }
-
-  Future<void> _failAudioApplication(String message) async {
+  /// Releases only Hallprint's audio filters before Dialogue Boost writes `af`.
+  Future<void> suspendAudioForDialogueBoost() async {
+    if (!hasAudioFiltersEnabled) return;
     final native = _nativePlayer;
     if (native != null) {
       try {
         await native.setProperty('af', '');
       } catch (_) {
-        // Clearing the optional filter must never change the audio sink/volume.
+        // The incoming Dialogue Boost operation will report its own failure.
       }
     }
     _audioPropertyWasSet = false;
-    await _restoreDarkSceneValues();
-    _updateState(const HallprintFixState());
-    _reportError(message);
+    _filterTier = 0;
+    _updateState(
+      state.value.copyWith(
+        hallNoiseCleanerEnabled: false,
+        screamLimiterEnabled: false,
+        audioStatus:
+            'Hallprint audio paused to allow Dialogue Boost to use mpv af.',
+      ),
+    );
+  }
+
+  Future<void> _applyAudioFilters({int tier = 0}) async {
+    final current = state.value;
+    final cleanerOn = current.enabled && current.hallNoiseCleanerEnabled;
+    final limiterOn = current.enabled && current.screamLimiterEnabled;
+    if (!cleanerOn && !limiterOn) {
+      await _clearAudioFilters();
+      return;
+    }
+    final native = _nativePlayer;
+    if (native == null) {
+      _disableAudioOnly(
+        'Native mpv audio filters are unavailable.',
+        notify: false,
+      );
+      return;
+    }
+
+    try {
+      // Dialogue Boost uses this same single mpv property. Never overwrite it.
+      final existingAf = (await native.getProperty('af')).trim();
+      if (!_audioPropertyWasSet &&
+          existingAf.isNotEmpty &&
+          existingAf != '[]' &&
+          existingAf.toLowerCase() != 'no') {
+        _disableAudioOnly(
+          'mpv af is already in use (likely Dialogue Boost); turn it off first.',
+          notify: false,
+        );
+        return;
+      }
+    } catch (error) {
+      _disableAudioOnly(
+        'Could not inspect mpv af: ${_shortCause(error)}',
+        notify: false,
+      );
+      return;
+    }
+
+    final filters = <String>[];
+    if (cleanerOn) {
+      filters.add(tier == 0 ? _cleanerPrimary : _cleanerFallback);
+    }
+    if (limiterOn) {
+      filters.add(tier == 0 ? _limiterPrimary : _limiterFallback);
+    }
+    final value = 'lavfi=[${filters.join(',')}]';
+    _applyingAudioFilter = true;
+    try {
+      await native.setProperty('af', value);
+      _audioPropertyWasSet = true;
+      _filterTier = tier;
+      _updateState(state.value.copyWith(clearAudioStatus: true));
+    } catch (error) {
+      if (tier == 0) {
+        await _applyAudioFilters(tier: 1);
+        if (_audioPropertyWasSet) {
+          _updateState(
+            state.value.copyWith(
+              audioStatus:
+                  'Using fallback audio filters after: ${_shortCause(error)}',
+            ),
+          );
+        }
+      } else {
+        _disableAudioOnly('Audio fallback failed: ${_shortCause(error)}');
+      }
+    } finally {
+      _applyingAudioFilter = false;
+    }
+  }
+
+  Future<void> _clearAudioFilters() async {
+    if (!_audioPropertyWasSet) return;
+    final native = _nativePlayer;
+    if (native != null) {
+      try {
+        await native.setProperty('af', '');
+      } catch (error) {
+        _disableAudioOnly(
+          'Could not clear Hallprint audio filters: ${_shortCause(error)}',
+          notify: false,
+        );
+        return;
+      }
+    }
+    _audioPropertyWasSet = false;
+    _filterTier = 0;
+  }
+
+  void _onPlayerError(String error) {
+    if (_disposed ||
+        _applyingAudioFilter ||
+        _handlingAudioError ||
+        !_audioPropertyWasSet) {
+      return;
+    }
+    final normalized = error.toLowerCase();
+    if (!normalized.contains('audio') &&
+        !normalized.contains('lavfi') &&
+        !normalized.contains('filter') &&
+        !normalized.contains(' af ')) {
+      return;
+    }
+    _handlingAudioError = true;
+    unawaited(_retryAfterPlayerError(error));
+  }
+
+  Future<void> _retryAfterPlayerError(String error) async {
+    try {
+      if (_filterTier == 0) {
+        await _applyAudioFilters(tier: 1);
+        if (_audioPropertyWasSet) {
+          _updateState(
+            state.value.copyWith(
+              audioStatus:
+                  'Using fallback audio filters after: ${_shortCause(error)}',
+            ),
+          );
+        }
+      } else {
+        _disableAudioOnly('Audio fallback failed: ${_shortCause(error)}');
+      }
+    } finally {
+      _handlingAudioError = false;
+    }
+  }
+
+  void _disableAudioOnly(String message, {bool notify = true}) {
+    final native = _nativePlayer;
+    if (_audioPropertyWasSet && native != null) {
+      unawaited(() async {
+        try {
+          await native.setProperty('af', '');
+        } catch (_) {}
+      }());
+    }
+    _audioPropertyWasSet = false;
+    _filterTier = 0;
+    _updateState(
+      state.value.copyWith(
+        hallNoiseCleanerEnabled: false,
+        screamLimiterEnabled: false,
+        audioStatus: message,
+      ),
+    );
+    if (notify) _reportError(message);
+  }
+
+  String _shortCause(Object error) {
+    final text = error.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    return text.length > 110 ? '${text.substring(0, 107)}…' : text;
   }
 
   Future<void> _applyDarkSceneBoost() async {
@@ -192,19 +346,8 @@ class HallprintFixController {
 
   Future<void> reset() async {
     if (_disposed) return;
-    final shouldClearAudio = _audioPropertyWasSet;
+    await _clearAudioFilters();
     _updateState(const HallprintFixState());
-    if (shouldClearAudio) {
-      final native = _nativePlayer;
-      if (native != null) {
-        try {
-          await native.setProperty('af', '');
-        } catch (error) {
-          _reportError('Hallprint audio filter could not be cleared: $error');
-        }
-      }
-      _audioPropertyWasSet = false;
-    }
     await _restoreDarkSceneValues();
   }
 
@@ -214,23 +357,6 @@ class HallprintFixController {
     if (previousIndex != null && previousIndex != playlist.index) {
       unawaited(reset());
     }
-  }
-
-  void _onPlayerError(String error) {
-    if (_disposed || _handlingAudioError || !_audioPropertyWasSet) return;
-    final normalized = error.toLowerCase();
-    if (!normalized.contains('audio') &&
-        !normalized.contains('lavfi') &&
-        !normalized.contains('filter') &&
-        !normalized.contains(' af ')) {
-      return;
-    }
-    _handlingAudioError = true;
-    unawaited(
-      _failAudioApplication(
-        'Hallprint audio processing was disabled after a player error.',
-      ).whenComplete(() => _handlingAudioError = false),
-    );
   }
 
   void _updateState(HallprintFixState value) {
