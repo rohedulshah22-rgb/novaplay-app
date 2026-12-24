@@ -193,7 +193,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
     _embeddedSubtitleSubscription = player.stream.subtitle.listen((lines) {
       if (!mounted) return;
-      final text = lines.join('\n').trim();
+      final text = normalizeSubtitleText(lines.join('\n'));
       _embeddedSubtitleText = text.isEmpty ? null : text;
       _liveEmbeddedSubtitleText = text.isEmpty ? null : text;
       if (!aiSubtitlesEnabled &&
@@ -579,12 +579,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           .toLowerCase();
 
   bool _isEnglishSubtitleTrack(SubtitleTrack track) {
-    final language = (track.language ?? '').toLowerCase();
-    final label = _subtitleMetadata(track);
-    return language == 'en' ||
-        language == 'eng' ||
-        language.startsWith('en-') ||
-        label.contains('english');
+    return languageName(track.language) == 'English' ||
+        track.title?.trim().toLowerCase() == 'english';
   }
 
   bool _isFullDialogueSubtitle(SubtitleTrack track) => RegExp(
@@ -623,6 +619,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _liveEmbeddedSubtitleText = null;
     _embeddedSubtitleText = null;
     _lastSubtitleCueText = null;
+    if (mounted) {
+      setState(() => _activeCaption = null);
+    } else {
+      _activeCaption = null;
+    }
+    _subtitleRefreshAfterCurrent = false;
+    _aiCaptionPrefetchInFlight.clear();
     await player.setSubtitleTrack(track);
     await _configureNativeSubtitleOutput(
       visible: !aiSubtitlesEnabled,
@@ -632,6 +635,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       unawaited(_loadPgsSubtitle(currentStreamIndex));
     } else {
       unawaited(_loadEmbeddedTextSubtitle(currentStreamIndex, trackId));
+    }
+    if (aiSubtitlesEnabled) {
+      _startSubtitleGeneratingIndicator();
+      unawaited(_requestSubtitle());
     }
     if (announce && mounted) {
       _showHud(
@@ -701,11 +708,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         sourcePath,
       );
       if (!mounted || _currentFile.path != sourcePath || file == null) return;
+      final subtitleFileName = file.uri.pathSegments.isEmpty
+          ? file.path
+          : file.uri.pathSegments.last;
+      final languageMatch = RegExp(
+        r'(?:^|[._ -])(english|eng|en|hindi|hin|hi|japanese|jpn|ja|bengali|ben|bn|tamil|tam|ta|telugu|tel|te)(?=[._ -]|$)',
+        caseSensitive: false,
+      ).firstMatch(subtitleFileName);
       final externalTrack = SubtitleTrack.uri(
         file.path,
-        title:
-            'Auto · ${file.uri.pathSegments.isEmpty ? file.path : file.uri.pathSegments.last}',
-        language: 'en',
+        title: 'Auto · $subtitleFileName',
+        language: languageMatch?.group(1) ?? 'und',
       );
       _prefetchedAiCaptions.clear();
       setState(() {
@@ -1119,6 +1132,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       'blend-subtitles': 'yes',
       'osd-level': '1',
       'sub-ass': 'yes',
+      'sub-codepage': 'utf8',
+      'sub-font-provider': 'auto',
+      'sub-font-size': '46',
+      'sub-back-color': '#99000000',
+      'sub-margin-y': controlsVisible ? '96' : '22',
     };
     for (final property in properties.entries) {
       try {
@@ -1359,7 +1377,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } else {
       if (!aiDubbingEnabled) _stopSubtitleLoop();
       await player.setSubtitleTrack(_selectedNativeSubtitleTrack);
-      await _configureNativeSubtitleOutput(visible: true);
+      await _configureNativeSubtitleOutput(
+        visible: _selectedNativeSubtitleTrack.id != 'no',
+      );
       final activePgsCue = _selectedSubtitleIsPgs
           ? _pgsCueAt(player.state.position)
           : null;
@@ -1843,7 +1863,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               contentPadding: EdgeInsets.zero,
               value: enabled,
               title: const Text('AI CC'),
-              subtitle: const Text('Off by default on fresh installs'),
+              subtitle: const Text(
+                'Live translate subtitles into your chosen language',
+              ),
               secondary: Icon(
                 enabled
                     ? Icons.closed_caption_rounded
@@ -1916,7 +1938,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    'Opt in to transcribe short audio windows and translate spoken dialogue.',
+                    'AI CC translates the selected subtitle track into your chosen language. Audio transcription is a fallback when no usable track is available.',
                     style: TextStyle(
                       color: Colors.white.withValues(alpha: .68),
                     ),
@@ -2191,7 +2213,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _hideTimer?.cancel();
     if (!locked) {
       _hideTimer = Timer(const Duration(seconds: 3), () {
-        if (mounted) setState(() => controlsVisible = false);
+        if (!mounted) return;
+        setState(() => controlsVisible = false);
+        unawaited(
+          _configureNativeSubtitleOutput(
+            visible: !aiSubtitlesEnabled,
+            delay: Duration.zero,
+          ),
+        );
       });
     }
   }
@@ -2200,6 +2229,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (locked) return;
     _hideTimer?.cancel();
     setState(() => controlsVisible = !controlsVisible);
+    unawaited(
+      _configureNativeSubtitleOutput(
+        visible: !aiSubtitlesEnabled,
+        delay: Duration.zero,
+      ),
+    );
     if (controlsVisible) _armControlsTimer();
   }
 
@@ -2440,6 +2475,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       body: OrientationBuilder(
         builder: (context, orientation) {
           final size = MediaQuery.sizeOf(context);
+          final subtitleBottom = controlsVisible
+              ? (orientation == Orientation.landscape ? 96.0 : 128.0)
+              : 22.0;
           return Stack(
             children: [
               Center(
@@ -2459,7 +2497,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           color: Colors.white,
                           backgroundColor: Color(0xB8000000),
                           fontWeight: FontWeight.w700,
-                          fontSize: 24,
+                          fontSize: 30,
                           height: 1.25,
                           shadows: [
                             Shadow(
@@ -2488,10 +2526,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       position >= caption.start &&
                       position < caption.end;
                   if (!visible) return const SizedBox.shrink();
-                  return Positioned(
+                  return AnimatedPositioned(
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOut,
                     left: 12,
                     right: 12,
-                    bottom: 24,
+                    bottom: subtitleBottom,
                     child: SafeArea(
                       child: _AiCaptionPill(
                         text: caption.text,
@@ -2515,10 +2555,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       position >= caption.start &&
                       position < caption.end;
                   if (!visible) return const SizedBox.shrink();
-                  return Positioned(
+                  return AnimatedPositioned(
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOut,
                     left: 12,
                     right: 12,
-                    bottom: 24,
+                    bottom: subtitleBottom,
                     child: SafeArea(
                       child: _AiCaptionPill(
                         text: caption.text,
@@ -2598,10 +2640,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       position < caption.end;
 
                   if (!visible) return const SizedBox.shrink();
-                  return Positioned(
+                  return AnimatedPositioned(
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOut,
                     left: 12,
                     right: 12,
-                    bottom: 24,
+                    bottom: subtitleBottom,
                     child: SafeArea(
                       child: AnimatedSwitcher(
                         duration: const Duration(milliseconds: 220),
@@ -2651,11 +2695,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   right: 20,
                   child: SafeArea(
                     child: IconButton(
-                      onPressed: () => setState(() {
-                        locked = false;
-                        controlsVisible = true;
+                      onPressed: () {
+                        setState(() {
+                          locked = false;
+                          controlsVisible = true;
+                        });
+                        unawaited(
+                          _configureNativeSubtitleOutput(
+                            visible: !aiSubtitlesEnabled,
+                            delay: Duration.zero,
+                          ),
+                        );
                         _armControlsTimer();
-                      }),
+                      },
                       icon: const Icon(Icons.lock_rounded, color: Colors.white),
                     ),
                   ),
@@ -2670,18 +2722,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          if (orientation == Orientation.landscape &&
-                              systemTime.isNotEmpty)
-                            Positioned(
-                              top: 10,
-                              right: 16,
-                              child: SafeArea(
-                                child: _DeviceStatusPill(
-                                  batteryPercent: batteryPercent,
-                                  systemTime: systemTime,
-                                ),
-                              ),
-                            ),
                           _ControlsOverlay(
                             file: _currentFile,
                             player: player,
@@ -2689,10 +2729,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             onPrevious: () => _playQueueOffset(-1),
                             onStop: _stopAndClose,
                             onNext: () => _playQueueOffset(1),
-                            onLock: () => setState(() {
-                              locked = true;
-                              controlsVisible = false;
-                            }),
+                            onLock: () {
+                              setState(() {
+                                locked = true;
+                                controlsVisible = false;
+                              });
+                              unawaited(
+                                _configureNativeSubtitleOutput(
+                                  visible: !aiSubtitlesEnabled,
+                                  delay: Duration.zero,
+                                ),
+                              );
+                            },
                             onMore: _showOptions,
                             onPip: _enterPip,
                             onCast: _showCastSheet,
@@ -2713,6 +2761,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             landscapeLocked: landscapeLocked,
                             aspectMode: aspectMode,
                             onInteract: _armControlsTimer,
+                            batteryPercent: batteryPercent,
+                            systemTime: systemTime,
+                            showDeviceStatus:
+                                orientation == Orientation.landscape &&
+                                systemTime.isNotEmpty,
                           ),
                         ],
                       ),
@@ -3146,7 +3199,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           ),
           if (autoAudioTracks.isEmpty && audioTracks.isEmpty)
             const ListTile(dense: true, title: Text('No audio tracks found.')),
-          const Divider(height: 20),
           const Padding(
             padding: EdgeInsets.fromLTRB(8, 4, 8, 3),
             child: Text(
@@ -3184,8 +3236,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               _embeddedSubtitleText = null;
               _lastSubtitleCueText = null;
               _activeCaption = null;
-              await player.setSubtitleTrack(SubtitleTrack.no());
-              await _configureNativeSubtitleOutput(visible: false);
+              _prefetchedAiCaptions.clear();
+              _aiCaptionPrefetchInFlight.clear();
+              if (aiSubtitlesEnabled) {
+                await _setAiSubtitlesEnabled(false);
+              } else {
+                await player.setSubtitleTrack(SubtitleTrack.no());
+                await _configureNativeSubtitleOutput(visible: false);
+              }
               if (!sheetContext.mounted) return;
               Navigator.pop(sheetContext);
               _showHud('Subtitles off', Icons.subtitles_off_rounded);
@@ -3209,10 +3267,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   ? const Icon(Icons.check_rounded, color: NovaColors.cyan)
                   : null,
               onTap: () async {
-                if (aiSubtitlesEnabled) {
-                  await _setAiSubtitlesEnabled(false);
-                  if (!sheetContext.mounted) return;
-                }
                 final selectedTrackId = entry.value.id;
                 await _selectEmbeddedSubtitleTrack(
                   selectedTrackId,
@@ -3248,7 +3302,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             },
           ),
         );
-        trackTiles.add(const Divider(height: 24));
         trackTiles.add(
           ListTile(
             dense: landscape,
@@ -3316,8 +3369,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   String _subtitleTrackLabel(SubtitleTrack track, {int? index}) {
-    final language = _isEnglishSubtitleTrack(track)
-        ? 'English'
+    final mappedLanguage = languageName(track.language);
+    final title = track.title?.trim();
+    final language = mappedLanguage == 'Unknown language'
+        ? (title == null || title.isEmpty ? 'Unknown' : title)
         : trackLanguageLabel(title: track.title, language: track.language);
     final position = index == null ? 'Track' : 'Track ${index + 1}';
     final role = _subtitleTrackRole(track);
@@ -3411,6 +3466,9 @@ class _ControlsOverlay extends StatelessWidget {
     required this.landscapeLocked,
     required this.aspectMode,
     required this.onInteract,
+    required this.batteryPercent,
+    required this.systemTime,
+    required this.showDeviceStatus,
   });
   final VideoFile file;
   final Player player;
@@ -3435,6 +3493,9 @@ class _ControlsOverlay extends StatelessWidget {
   final bool landscapeLocked;
   final String aspectMode;
   final VoidCallback onInteract;
+  final int batteryPercent;
+  final String systemTime;
+  final bool showDeviceStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -3456,38 +3517,62 @@ class _ControlsOverlay extends StatelessWidget {
         SafeArea(
           child: Column(
             children: [
-              Row(
-                children: [
-                  IconButton(
-                    onPressed: onBack,
-                    icon: const Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      color: Colors.white,
-                      size: 30,
-                    ),
+              SafeArea(
+                left: true,
+                right: true,
+                top: false,
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onBack,
+                        icon: const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          color: Colors.white,
+                          size: 30,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          file.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onPip,
+                        icon: const Icon(Icons.picture_in_picture_alt_outlined),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Cast to TV',
+                        onPressed: onCast,
+                        icon: const Icon(Icons.cast_rounded),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onMore,
+                        icon: const Icon(Icons.more_vert_rounded),
+                      ),
+                      if (showDeviceStatus) ...[
+                        const SizedBox(width: 8),
+                        _DeviceStatusPill(
+                          batteryPercent: batteryPercent,
+                          systemTime: systemTime,
+                        ),
+                      ],
+                    ],
                   ),
-                  Expanded(
-                    child: Text(
-                      file.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: onPip,
-                    icon: const Icon(Icons.picture_in_picture_alt_outlined),
-                  ),
-                  IconButton(
-                    tooltip: 'Cast to TV',
-                    onPressed: onCast,
-                    icon: const Icon(Icons.cast_rounded),
-                  ),
-                  IconButton(
-                    onPressed: onMore,
-                    icon: const Icon(Icons.more_vert_rounded),
-                  ),
-                ],
+                ),
               ),
               const Spacer(),
               StreamBuilder<bool>(
@@ -3763,7 +3848,7 @@ class _AiCaptionPill extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             child: Text(
-              text,
+              normalizeSubtitleText(text),
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,

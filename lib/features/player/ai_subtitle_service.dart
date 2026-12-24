@@ -11,6 +11,29 @@ import 'package:path_provider/path_provider.dart';
 
 import 'ai_subtitle_preferences.dart';
 
+String normalizeSubtitleText(String input) {
+  final cleaned = input
+      .replaceAll(RegExp(r'\{\\[^}]*\}'), '')
+      .replaceAll(RegExp(r'<[^>]+>'), '')
+      .replaceAll(r'\N', '\n')
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .trim();
+  final lines = cleaned
+      .split('\n')
+      .map((line) => line.trim())
+      .where((line) => line.isNotEmpty)
+      .toList(growable: false);
+  if (lines.length < 2) return lines.join();
+  final twoSpeakerCue =
+      lines.length == 2 &&
+      lines.every((line) => RegExp(r'^-\s+').hasMatch(line));
+  final containsBracketedEffect = lines.any(
+    (line) => RegExp(r'^\[[^\]]+\]$').hasMatch(line),
+  );
+  return lines.join(twoSpeakerCue || containsBracketedEffect ? '\n' : ' ');
+}
+
 class AiSubtitleService {
   AiSubtitleService({http.Client? client}) : _client = client ?? http.Client();
 
@@ -110,11 +133,6 @@ class AiSubtitleService {
       );
     }
 
-    final localCaption = await _readLocalSidecarCaption(sourcePath, position);
-    if (localCaption != null) {
-      return _captionForSourceCaption(localCaption, language);
-    }
-
     final embeddedCaption = subtitleTrackIndex == null
         ? null
         : await _readEmbeddedCaption(
@@ -124,6 +142,11 @@ class AiSubtitleService {
           );
     if (embeddedCaption != null) {
       return _captionForSourceCaption(embeddedCaption, language);
+    }
+
+    final localCaption = await _readLocalSidecarCaption(sourcePath, position);
+    if (localCaption != null) {
+      return _captionForSourceCaption(localCaption, language);
     }
 
     final episodeCaption = await _readEpisodeSubtitleCaption(
@@ -180,7 +203,10 @@ class AiSubtitleService {
     AiCaption caption,
     AiSubtitleLanguage language,
   ) async {
-    final translated = await _translateSafely(caption.text, language);
+    final translated = await _translateSafely(
+      normalizeSubtitleText(caption.text),
+      language,
+    );
     return AiSubtitleResult(
       caption: AiCaption(
         text: translated,
@@ -197,7 +223,10 @@ class AiSubtitleService {
     required Duration end,
     required AiSubtitleLanguage language,
   }) async {
-    final translated = await _translateSafely(text, language);
+    final translated = await _translateSafely(
+      normalizeSubtitleText(text),
+      language,
+    );
     return AiSubtitleResult(
       caption: AiCaption(text: translated, start: start, end: end),
       usedLocalFallback: true,
@@ -270,7 +299,10 @@ class AiSubtitleService {
     String transcript,
     AiSubtitleLanguage language,
   ) async {
-    if (language.code == 'en' || transcript.trim().isEmpty) return transcript;
+    final cleanTranscript = normalizeSubtitleText(transcript);
+    if (language.code == 'en' || cleanTranscript.isEmpty) {
+      return cleanTranscript;
+    }
 
     if (_translationEndpoint.isNotEmpty) {
       try {
@@ -278,7 +310,7 @@ class AiSubtitleService {
           Uri.parse(_translationEndpoint),
           headers: const {'Content-Type': 'application/json'},
           body: jsonEncode({
-            'text': transcript,
+            'text': cleanTranscript,
             'target_language': language.code,
             'target_language_name': language.label,
           }),
@@ -310,7 +342,7 @@ class AiSubtitleService {
                     'Translate spoken dialogue into ${language.label}. '
                     'Return only the translation, with no explanations.',
               },
-              {'role': 'user', 'content': transcript},
+              {'role': 'user', 'content': cleanTranscript},
             ],
           }),
         );
@@ -337,7 +369,7 @@ class AiSubtitleService {
       'sl': 'auto',
       'tl': language.code,
       'dt': 't',
-      'q': transcript,
+      'q': cleanTranscript,
     });
     final response = await _client.get(uri);
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -358,7 +390,7 @@ class AiSubtitleService {
           .join();
       if (chunks.isNotEmpty) return chunks;
     }
-    return transcript;
+    return cleanTranscript;
   }
 
   Future<AiCaption?> _readLocalSidecarCaption(
@@ -566,11 +598,7 @@ class AiSubtitleService {
         if (line.isEmpty || _timestampPattern.hasMatch(line)) break;
         if (!RegExp(r'^\d+$').hasMatch(line)) text.add(line);
       }
-      final value = text
-          .join('\n')
-          .replaceAll(RegExp(r'<[^>]+>'), '')
-          .replaceAll(r'\N', '\n')
-          .trim();
+      final value = normalizeSubtitleText(text.join('\n'));
       if (value.isNotEmpty && end > start) {
         captions.add(AiCaption(text: value, start: start, end: end));
       }
@@ -593,7 +621,7 @@ class AiSubtitleService {
         if (_timestampPattern.hasMatch(line)) break;
         if (!RegExp(r'^\d+$').hasMatch(line)) text.add(line);
       }
-      final value = text.join('\n').replaceAll(RegExp(r'<[^>]+>'), '').trim();
+      final value = normalizeSubtitleText(text.join('\n'));
       if (value.isEmpty) return null;
       return AiCaption(text: value, start: start, end: end);
     }
