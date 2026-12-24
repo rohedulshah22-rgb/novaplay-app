@@ -31,6 +31,7 @@ import 'pgs_subtitle_service.dart';
 import 'pgs_sup_decoder.dart';
 import 'hallprint_fix_controller.dart';
 import 'hallprint_fix_sheet.dart';
+import '../../widgets/episode_drawer_panel.dart';
 
 Future<void> _restoreStereoAudioOutput(Player player) async {
   try {
@@ -140,6 +141,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   late final List<VideoFile> _queue;
   late int _queueIndex;
   bool _queueTransitioning = false;
+  bool _episodeDrawerOpen = false;
+  bool _episodeDrawerLoading = false;
+  bool _episodeDrawerQueueActive = false;
+  List<VideoFile> _episodeDrawerEpisodes = const [];
   bool _playerDisposed = false;
   bool _audioRecoveryInProgress = false;
   bool _resumeAfterAudioFocus = false;
@@ -276,6 +281,108 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final byId = <String, VideoFile>{for (final item in source) item.id: item};
     byId[widget.file.id] = widget.file;
     return byId.values.toList();
+  }
+
+  Future<void> _showEpisodeDrawer() async {
+    if (_episodeDrawerOpen) return;
+    setState(() {
+      _episodeDrawerOpen = true;
+      _episodeDrawerLoading = true;
+    });
+    List<VideoFile> episodes;
+    try {
+      episodes = await loadSameFolderEpisodes(_currentFile, _queue);
+    } catch (_) {
+      episodes = [_currentFile];
+    }
+    if (!mounted) return;
+    setState(() {
+      _episodeDrawerEpisodes = episodes;
+      _episodeDrawerLoading = false;
+    });
+  }
+
+  void _dismissEpisodeDrawer() {
+    if (!mounted || !_episodeDrawerOpen) return;
+    setState(() => _episodeDrawerOpen = false);
+  }
+
+  Future<void> _selectEpisodeFromDrawer(VideoFile episode) async {
+    if (episode.path == _currentFile.path) {
+      _dismissEpisodeDrawer();
+      return;
+    }
+    if (_queueTransitioning || _playerDisposed) return;
+
+    final outgoingFile = _currentFile;
+    final outgoingPosition = player.state.position;
+    final originalQueue = List<VideoFile>.of(_queue);
+    final originalIndex = _queueIndex;
+    _queueTransitioning = true;
+    try {
+      await _saveResumePosition();
+      if (_hallprintFixController.state.value.enabled) {
+        await _hallprintFixController.setEnabled(false);
+      }
+      _resetCurrentItemSubtitleState();
+      _aiCaptionPrefetchInFlight.clear();
+      _subtitleGeneratingTimer?.cancel();
+      _subtitleGeneratingTimer = null;
+      _subtitleGenerating = false;
+
+      _queue
+        ..clear()
+        ..addAll(_episodeDrawerEpisodes);
+      if (!_queue.any((item) => item.path == episode.path)) {
+        _queue.add(episode);
+      }
+      _queue.sort((a, b) => compareEpisodeNames(a.name, b.name));
+      _queueIndex = _queue.indexWhere((item) => item.path == episode.path);
+      _episodeDrawerQueueActive = true;
+      _resumeRestored = false;
+      if (mounted) setState(() {});
+
+      final opening = player.open(Media(episode.path), play: true);
+      await Future.wait<void>([
+        opening,
+        Future<void>.delayed(const Duration(milliseconds: 240)),
+      ]);
+      if (mounted) setState(() => _episodeDrawerOpen = false);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await _autoSelectSubtitleForCurrentMedia(announce: false);
+      await _restoreResumeForCurrent(showFeedback: false, forcePosition: true);
+    } catch (_) {
+      _queue
+        ..clear()
+        ..addAll(originalQueue);
+      _queueIndex = originalIndex;
+      _episodeDrawerQueueActive = true;
+      _resumeRestored = false;
+      try {
+        await player.open(
+          Media(
+            outgoingFile.path,
+            start: outgoingPosition > Duration.zero ? outgoingPosition : null,
+          ),
+          play: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        await _autoSelectSubtitleForCurrentMedia(announce: false);
+        await _restoreResumeForCurrent(
+          showFeedback: false,
+          savedPosition: outgoingPosition,
+          forcePosition: true,
+        );
+      } catch (_) {
+        // The current Player remains alive even if a selected file cannot load.
+      }
+      if (mounted) {
+        setState(() => _episodeDrawerOpen = false);
+        _showHud('Could not open this episode', Icons.error_outline_rounded);
+      }
+    } finally {
+      _queueTransitioning = false;
+    }
   }
 
   Future<void> _configureAndroidAudioPipeline() async {
@@ -793,7 +900,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _resumeRestored = false;
       _resetCurrentItemSubtitleState();
       if (mounted) setState(() {});
-      await player.jump(nextIndex);
+      if (_episodeDrawerQueueActive) {
+        await player.open(Media(_currentFile.path), play: true);
+      } else {
+        await player.jump(nextIndex);
+      }
       await Future<void>.delayed(const Duration(milliseconds: 350));
       await _autoSelectSubtitleForCurrentMedia(announce: true);
       await _restoreResumeForCurrent(showFeedback: false, forcePosition: true);
@@ -2729,6 +2840,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             onPrevious: () => _playQueueOffset(-1),
                             onStop: _stopAndClose,
                             onNext: () => _playQueueOffset(1),
+                            onEpisodes: _showEpisodeDrawer,
                             onLock: () {
                               setState(() {
                                 locked = true;
@@ -2771,6 +2883,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       ),
                     ),
                   ),
+                ),
+              if (_episodeDrawerOpen)
+                EpisodeDrawerPanel(
+                  folderName: _currentFile.folderName,
+                  episodes: _episodeDrawerEpisodes,
+                  currentPath: _currentFile.path,
+                  loading: _episodeDrawerLoading,
+                  onDismiss: _dismissEpisodeDrawer,
+                  onSelect: _selectEpisodeFromDrawer,
                 ),
             ],
           );
@@ -3449,6 +3570,7 @@ class _ControlsOverlay extends StatelessWidget {
     required this.onPrevious,
     required this.onStop,
     required this.onNext,
+    required this.onEpisodes,
     required this.onLock,
     required this.onMore,
     required this.onPip,
@@ -3476,6 +3598,7 @@ class _ControlsOverlay extends StatelessWidget {
   final VoidCallback onPrevious;
   final VoidCallback onStop;
   final VoidCallback onNext;
+  final VoidCallback onEpisodes;
   final VoidCallback onLock;
   final VoidCallback onMore;
   final VoidCallback onPip;
@@ -3630,6 +3753,20 @@ class _ControlsOverlay extends StatelessWidget {
                         iconSize: 38,
                         icon: const Icon(
                           Icons.skip_next_rounded,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      IconButton(
+                        tooltip: 'Episodes',
+                        onPressed: () {
+                          onEpisodes();
+                          onInteract();
+                        },
+                        iconSize: 34,
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(
+                          Icons.playlist_play_rounded,
                           color: Colors.white,
                         ),
                       ),
