@@ -548,19 +548,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _resumeRestored = true;
     if (!mounted || !showFeedback) return;
     final label = formatResumeTime(resume);
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text('Resumed from $label'),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 5),
-          action: SnackBarAction(
-            label: 'Restart',
-            onPressed: _restartFromBeginning,
-          ),
-        ),
-      );
+    _showPlayerSnackBar(
+      'Resumed from $label',
+      duration: const Duration(seconds: 5),
+      action: SnackBarAction(
+        label: 'Restart',
+        textColor: NovaColors.cyan,
+        onPressed: _restartFromBeginning,
+      ),
+    );
   }
 
   Future<void> _applyResumeSafetySeek(
@@ -1235,9 +1231,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     required bool visible,
     Duration delay = const Duration(milliseconds: 300),
   }) async {
+    final isPortrait =
+        MediaQuery.maybeOf(context)?.orientation == Orientation.portrait;
     if (delay > Duration.zero) await Future<void>.delayed(delay);
     final nativePlayer = player.platform;
     if (nativePlayer is! NativePlayer) return;
+    final subtitleMargin = isPortrait
+        ? (controlsVisible ? '180' : '112')
+        : (controlsVisible ? '115' : '32');
     final properties = {
       'sub-visibility': visible ? 'yes' : 'no',
       'blend-subtitles': 'yes',
@@ -1245,9 +1246,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       'sub-ass': 'yes',
       'sub-codepage': 'utf8',
       'sub-font-provider': 'auto',
-      'sub-font-size': '46',
+      'sub-font-size': '50',
+      'sub-scale': '1.35',
+      'sub-border-size': '2.5',
       'sub-back-color': '#99000000',
-      'sub-margin-y': controlsVisible ? '96' : '22',
+      'sub-margin-y': subtitleMargin,
     };
     for (final property in properties.entries) {
       try {
@@ -1294,6 +1297,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         start: Duration(milliseconds: cue.startMs),
         end: Duration(milliseconds: cue.endMs),
         language: const AiSubtitleLanguage(code: 'en', label: 'English'),
+        sourceLanguageCode: _selectedNativeSubtitleTrack.language,
       );
     } catch (_) {
       return; // The decoded bitmap remains visible as the normal-mode fallback.
@@ -1422,18 +1426,33 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final text = message.trim();
     if (text.isEmpty || text == _lastAiSubtitleNotice || !mounted) return;
     _lastAiSubtitleNotice = text;
+    _showPlayerSnackBar(text, duration: const Duration(seconds: 3));
+    Timer(const Duration(seconds: 20), () {
+      if (_lastAiSubtitleNotice == text) _lastAiSubtitleNotice = null;
+    });
+  }
+
+  void _showPlayerSnackBar(
+    String message, {
+    Duration duration = const Duration(seconds: 3),
+    SnackBarAction? action,
+  }) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text(text),
-          duration: const Duration(seconds: 3),
+          content: Text(message, style: const TextStyle(color: Colors.white)),
+          duration: duration,
           behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xE6181A20),
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 72),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          action: action,
         ),
       );
-    Timer(const Duration(seconds: 20), () {
-      if (_lastAiSubtitleNotice == text) _lastAiSubtitleNotice = null;
-    });
   }
 
   void _startSubtitleGeneratingIndicator() {
@@ -1588,6 +1607,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         start: Duration(milliseconds: cue.startMs),
         end: Duration(milliseconds: cue.endMs),
         language: language,
+        sourceLanguageCode: _selectedNativeSubtitleTrack.language,
       );
       if (!_canCacheAiCaption(sourcePath, trackId, language.code)) return;
       final caption = result.caption;
@@ -1613,6 +1633,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       final result = await aiSubtitleService.translateCaptionCue(
         cue: cue,
         language: language,
+        sourceLanguageCode: _selectedNativeSubtitleTrack.language,
       );
       if (!_canCacheAiCaption(sourcePath, trackId, language.code)) return;
       final caption = result.caption;
@@ -1710,6 +1731,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           start: Duration(milliseconds: pgsCue.startMs),
           end: Duration(milliseconds: pgsCue.endMs),
           language: _selectedSubtitleLanguage,
+          sourceLanguageCode: _selectedNativeSubtitleTrack.language,
         );
         if (result.caption == null) {
           final fallback = await aiSubtitleService.recognizeAndTranslate(
@@ -1717,6 +1739,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             position: player.state.position,
             language: _selectedSubtitleLanguage,
             sourceText: _embeddedSubtitleText,
+            sourceLanguageCode: _selectedNativeSubtitleTrack.language,
             audioTrackIndex: _activeAudioStreamIndex,
             subtitleTrackIndex: null,
           );
@@ -1728,6 +1751,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           position: player.state.position,
           language: _selectedSubtitleLanguage,
           sourceText: _embeddedSubtitleText,
+          sourceLanguageCode: _selectedNativeSubtitleTrack.language,
           audioTrackIndex: _activeAudioStreamIndex,
           subtitleTrackIndex: _selectedSubtitleIsPgs
               ? null
@@ -3205,9 +3229,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 if (mounted) _showHallprintFixSheet();
               });
             },
+            onVideoEqualizer: () {
+              Navigator.of(context).pop();
+              Future<void>.delayed(const Duration(milliseconds: 180), () {
+                if (mounted) _showVideoEqualizer();
+              });
+            },
+            onEpisodes: () {
+              Navigator.of(context).pop();
+              Future<void>.delayed(const Duration(milliseconds: 180), () {
+                if (mounted) _showEpisodeDrawer();
+              });
+            },
           ),
         );
       },
+    );
+  }
+
+  void _showVideoEqualizer() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: NovaColors.surface,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _VideoEqualizerSheet(player: player),
     );
   }
 
@@ -3223,17 +3270,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _showHallprintFixError(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.maybeOf(context)
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message, style: const TextStyle(color: Colors.white)),
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: const Color(0xE61E1E1E),
-          duration: const Duration(seconds: 3),
-        ),
-      );
+    _showPlayerSnackBar(message, duration: const Duration(seconds: 3));
   }
 
   void _showEmbeddedSubtitleTracks() {
@@ -3757,18 +3794,19 @@ class _ControlsOverlay extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 4),
-                      IconButton(
-                        tooltip: 'Episodes',
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          backgroundColor: Colors.white.withValues(alpha: .08),
+                        ),
                         onPressed: () {
                           onEpisodes();
                           onInteract();
                         },
-                        iconSize: 34,
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(
-                          Icons.playlist_play_rounded,
-                          color: Colors.white,
-                        ),
+                        icon: const Icon(Icons.playlist_play_rounded, size: 20),
+                        label: const Text('Episodes'),
                       ),
                     ],
                   );
@@ -4157,6 +4195,88 @@ class _SeekPreview extends StatelessWidget {
   );
 }
 
+class _VideoEqualizerSheet extends StatefulWidget {
+  const _VideoEqualizerSheet({required this.player});
+
+  final Player player;
+
+  @override
+  State<_VideoEqualizerSheet> createState() => _VideoEqualizerSheetState();
+}
+
+class _VideoEqualizerSheetState extends State<_VideoEqualizerSheet> {
+  final Map<String, double> _values = {
+    'brightness': 0,
+    'contrast': 0,
+    'saturation': 0,
+    'hue': 0,
+  };
+
+  Future<void> _setProperty(String property, double value) async {
+    final native = widget.player.platform;
+    if (native is! NativePlayer) return;
+    try {
+      await native.setProperty(property, value.round().toString());
+    } catch (_) {
+      // Leave playback untouched on backends without video color properties.
+    }
+  }
+
+  Future<void> _reset() async {
+    for (final property in _values.keys) {
+      await _setProperty(property, 0);
+    }
+    if (mounted) setState(() => _values.updateAll((_, _) => 0));
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Video Equalizer',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+              ),
+            ),
+            TextButton(onPressed: _reset, child: const Text('Reset')),
+          ],
+        ),
+        for (final entry in _values.entries)
+          Row(
+            children: [
+              SizedBox(
+                width: 92,
+                child: Text(
+                  entry.key[0].toUpperCase() + entry.key.substring(1),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              Expanded(
+                child: Slider(
+                  value: entry.value,
+                  min: -100,
+                  max: 100,
+                  divisions: 100,
+                  label: entry.value.round().toString(),
+                  onChanged: (value) {
+                    setState(() => _values[entry.key] = value);
+                    unawaited(_setProperty(entry.key, value));
+                  },
+                ),
+              ),
+            ],
+          ),
+      ],
+    ),
+  );
+}
+
 class _PlayerOptions extends StatelessWidget {
   const _PlayerOptions({
     required this.player,
@@ -4168,6 +4288,8 @@ class _PlayerOptions extends StatelessWidget {
     required this.sleepTimerLabel,
     required this.onSleepTimer,
     required this.onHallprintFix,
+    required this.onVideoEqualizer,
+    required this.onEpisodes,
   });
   final Player player;
   final VoidCallback onSubtitle;
@@ -4178,6 +4300,8 @@ class _PlayerOptions extends StatelessWidget {
   final String sleepTimerLabel;
   final VoidCallback onSleepTimer;
   final VoidCallback onHallprintFix;
+  final VoidCallback onVideoEqualizer;
+  final VoidCallback onEpisodes;
   @override
   Widget build(BuildContext context) {
     final landscape =
@@ -4193,6 +4317,25 @@ class _PlayerOptions extends StatelessWidget {
         title: const Text('CAM / Hallprint Fix'),
         subtitle: const Text('Optional live audio and dark-scene controls'),
         onTap: onHallprintFix,
+      ),
+      ListTile(
+        dense: landscape,
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.tune_rounded, color: NovaColors.cyan),
+        title: const Text('Video Equalizer'),
+        subtitle: const Text('Adjust brightness, contrast, and color'),
+        onTap: onVideoEqualizer,
+      ),
+      ListTile(
+        dense: landscape,
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(
+          Icons.playlist_play_rounded,
+          color: NovaColors.violet,
+        ),
+        title: const Text('Episodes / Playlist'),
+        subtitle: const Text('Browse videos in the current queue'),
+        onTap: onEpisodes,
       ),
       SwitchListTile.adaptive(
         dense: landscape,

@@ -147,6 +147,38 @@ class MediaArtwork extends StatelessWidget {
   final IconData icon;
   final double aspectRatio;
 
+  Widget _placeholder() => DecoratedBox(
+    decoration: BoxDecoration(
+      gradient:
+          gradient ??
+          const LinearGradient(
+            colors: [Color(0xFF162933), Color(0xFF312557)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+    ),
+    child: Stack(
+      children: [
+        Positioned(
+          right: -18,
+          top: -25,
+          child: Icon(
+            icon,
+            size: 110,
+            color: Colors.white.withValues(alpha: .08),
+          ),
+        ),
+        Center(
+          child: Icon(
+            icon,
+            size: 36,
+            color: Colors.white.withValues(alpha: .7),
+          ),
+        ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     return AspectRatio(
@@ -154,40 +186,18 @@ class MediaArtwork extends StatelessWidget {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(15),
         child: bytes != null
-            ? Image.memory(bytes!, fit: BoxFit.cover)
+            ? Image.memory(
+                bytes!,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => _placeholder(),
+              )
             : imagePath != null
-            ? Image.file(File(imagePath!), fit: BoxFit.cover)
-            : DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient:
-                      gradient ??
-                      const LinearGradient(
-                        colors: [Color(0xFF162933), Color(0xFF312557)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                ),
-                child: Stack(
-                  children: [
-                    Positioned(
-                      right: -18,
-                      top: -25,
-                      child: Icon(
-                        icon,
-                        size: 110,
-                        color: Colors.white.withValues(alpha: .08),
-                      ),
-                    ),
-                    Center(
-                      child: Icon(
-                        icon,
-                        size: 36,
-                        color: Colors.white.withValues(alpha: .7),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            ? Image.file(
+                File(imagePath!),
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => _placeholder(),
+              )
+            : _placeholder(),
       ),
     );
   }

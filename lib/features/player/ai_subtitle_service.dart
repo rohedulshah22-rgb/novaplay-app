@@ -68,6 +68,7 @@ class AiSubtitleService {
     required Duration start,
     required Duration end,
     required AiSubtitleLanguage language,
+    String? sourceLanguageCode,
   }) async {
     final directory = await getTemporaryDirectory();
     final file = File(
@@ -88,7 +89,11 @@ class AiSubtitleService {
           statusMessage: 'No readable text was found in the PGS subtitle.',
         );
       }
-      final translated = await _translateSafely(sourceText, language);
+      final translated = await _translateSafely(
+        sourceText,
+        language,
+        sourceLanguageCode: sourceLanguageCode,
+      );
       return AiSubtitleResult(
         caption: AiCaption(
           text: translated.trim().isEmpty ? sourceText : translated.trim(),
@@ -113,13 +118,19 @@ class AiSubtitleService {
   Future<AiSubtitleResult> translateCaptionCue({
     required AiCaption cue,
     required AiSubtitleLanguage language,
-  }) => _captionForSourceCaption(cue, language);
+    String? sourceLanguageCode,
+  }) => _captionForSourceCaption(
+    cue,
+    language,
+    sourceLanguageCode: sourceLanguageCode,
+  );
 
   Future<AiSubtitleResult> recognizeAndTranslate({
     required String sourcePath,
     required Duration position,
     required AiSubtitleLanguage language,
     String? sourceText,
+    String? sourceLanguageCode,
     int audioTrackIndex = 0,
     int? subtitleTrackIndex,
   }) async {
@@ -130,6 +141,7 @@ class AiSubtitleService {
         start: position,
         end: position + const Duration(seconds: 6),
         language: language,
+        sourceLanguageCode: sourceLanguageCode,
       );
     }
 
@@ -141,12 +153,20 @@ class AiSubtitleService {
             subtitleTrackIndex: subtitleTrackIndex,
           );
     if (embeddedCaption != null) {
-      return _captionForSourceCaption(embeddedCaption, language);
+      return _captionForSourceCaption(
+        embeddedCaption,
+        language,
+        sourceLanguageCode: sourceLanguageCode,
+      );
     }
 
     final localCaption = await _readLocalSidecarCaption(sourcePath, position);
     if (localCaption != null) {
-      return _captionForSourceCaption(localCaption, language);
+      return _captionForSourceCaption(
+        localCaption,
+        language,
+        sourceLanguageCode: sourceLanguageCode,
+      );
     }
 
     final episodeCaption = await _readEpisodeSubtitleCaption(
@@ -154,7 +174,11 @@ class AiSubtitleService {
       position,
     );
     if (episodeCaption != null) {
-      return _captionForSourceCaption(episodeCaption, language);
+      return _captionForSourceCaption(
+        episodeCaption,
+        language,
+        sourceLanguageCode: sourceLanguageCode,
+      );
     }
 
     if (!isConfigured) return const AiSubtitleResult();
@@ -181,7 +205,11 @@ class AiSubtitleService {
       if (transcript.trim().isEmpty) {
         return const AiSubtitleResult();
       }
-      final translated = await _translate(transcript, language);
+      final translated = await _translateText(
+        transcript,
+        language,
+        sourceLanguageCode: sourceLanguageCode,
+      );
       final text = translated.trim().isEmpty
           ? transcript.trim()
           : translated.trim();
@@ -201,11 +229,13 @@ class AiSubtitleService {
 
   Future<AiSubtitleResult> _captionForSourceCaption(
     AiCaption caption,
-    AiSubtitleLanguage language,
-  ) async {
+    AiSubtitleLanguage language, {
+    String? sourceLanguageCode,
+  }) async {
     final translated = await _translateSafely(
       normalizeSubtitleText(caption.text),
       language,
+      sourceLanguageCode: sourceLanguageCode,
     );
     return AiSubtitleResult(
       caption: AiCaption(
@@ -222,10 +252,12 @@ class AiSubtitleService {
     required Duration start,
     required Duration end,
     required AiSubtitleLanguage language,
+    String? sourceLanguageCode,
   }) async {
     final translated = await _translateSafely(
       normalizeSubtitleText(text),
       language,
+      sourceLanguageCode: sourceLanguageCode,
     );
     return AiSubtitleResult(
       caption: AiCaption(text: translated, start: start, end: end),
@@ -235,10 +267,19 @@ class AiSubtitleService {
 
   Future<String> _translateSafely(
     String source,
-    AiSubtitleLanguage language,
-  ) async {
+    AiSubtitleLanguage language, {
+    String? sourceLanguageCode,
+  }) async {
+    final cleanSource = normalizeSubtitleText(source);
+    if (cleanSource.isEmpty || !_containsLettersOrDigits(cleanSource)) {
+      return cleanSource;
+    }
     try {
-      return await _translateText(source, language);
+      return await _translateText(
+        cleanSource,
+        language,
+        sourceLanguageCode: sourceLanguageCode,
+      );
     } catch (_) {
       return source;
     }
@@ -291,18 +332,18 @@ class AiSubtitleService {
     return _readText(json) ?? '';
   }
 
-  Future<String> _translate(String transcript, AiSubtitleLanguage language) {
-    return _translateText(transcript, language);
-  }
-
   Future<String> _translateText(
     String transcript,
-    AiSubtitleLanguage language,
-  ) async {
+    AiSubtitleLanguage language, {
+    String? sourceLanguageCode,
+  }) async {
     final cleanTranscript = normalizeSubtitleText(transcript);
-    if (language.code == 'en' || cleanTranscript.isEmpty) {
+    if (language.code == 'en' ||
+        cleanTranscript.isEmpty ||
+        !_containsLettersOrDigits(cleanTranscript)) {
       return cleanTranscript;
     }
+    final sourceCode = _normalizeSourceLanguage(sourceLanguageCode);
 
     if (_translationEndpoint.isNotEmpty) {
       try {
@@ -313,11 +354,16 @@ class AiSubtitleService {
             'text': cleanTranscript,
             'target_language': language.code,
             'target_language_name': language.label,
+            'source_language': ?sourceCode,
           }),
         );
         if (response.statusCode >= 200 && response.statusCode < 300) {
           final value = _readText(_decodeObject(response.body));
-          if (value != null && value.trim().isNotEmpty) return value;
+          if (value != null && value.trim().isNotEmpty) {
+            return _validTargetTranslation(value, language)
+                ? value.trim()
+                : cleanTranscript;
+          }
         }
       } catch (_) {
         // Continue to another translator if this optional endpoint is offline.
@@ -339,8 +385,8 @@ class AiSubtitleService {
               {
                 'role': 'system',
                 'content':
-                    'Translate spoken dialogue into ${language.label}. '
-                    'Return only the translation, with no explanations.',
+                    'Translate spoken dialogue from ${sourceCode ?? 'the source language'} '
+                    'into ${language.label}. Return only the translation, with no explanations.',
               },
               {'role': 'user', 'content': cleanTranscript},
             ],
@@ -352,7 +398,10 @@ class AiSubtitleService {
           if (choices is List && choices.isNotEmpty && choices.first is Map) {
             final message = (choices.first as Map)['message'];
             if (message is Map && message['content'] is String) {
-              return message['content'] as String;
+              final value = (message['content'] as String).trim();
+              return _validTargetTranslation(value, language)
+                  ? value
+                  : cleanTranscript;
             }
           }
         }
@@ -361,15 +410,42 @@ class AiSubtitleService {
       }
     }
 
-    // This keyless endpoint provides a practical translation fallback for
-    // embedded and sidecar caption text. Audio transcription still requires a
-    // configured speech-recognition relay or provider key.
+    final translation = await _googleTranslate(
+      cleanTranscript,
+      language,
+      sourceCode: sourceCode ?? 'auto',
+    );
+    if (translation != null && _validTargetTranslation(translation, language)) {
+      return translation.trim();
+    }
+    if (sourceCode != null) {
+      try {
+        final retry = await _googleTranslate(
+          cleanTranscript,
+          language,
+          sourceCode: 'auto',
+        );
+        if (retry != null && _validTargetTranslation(retry, language)) {
+          return retry.trim();
+        }
+      } catch (_) {
+        // Do not show a stray wrong-script word; retain the cleaned source.
+      }
+    }
+    return cleanTranscript;
+  }
+
+  Future<String?> _googleTranslate(
+    String source,
+    AiSubtitleLanguage language, {
+    required String sourceCode,
+  }) async {
     final uri = Uri.https('translate.googleapis.com', '/translate_a/single', {
       'client': 'gtx',
-      'sl': 'auto',
+      'sl': sourceCode,
       'tl': language.code,
       'dt': 't',
-      'q': cleanTranscript,
+      'q': source,
     });
     final response = await _client.get(uri);
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -388,9 +464,68 @@ class AiSubtitleService {
           )
           .where((chunk) => chunk.isNotEmpty)
           .join();
-      if (chunks.isNotEmpty) return chunks;
+      return chunks.isEmpty ? null : chunks;
     }
-    return cleanTranscript;
+    return null;
+  }
+
+  static bool _containsLettersOrDigits(String text) => RegExp(
+    r'[\p{L}\p{N}]',
+    unicode: true,
+  ).hasMatch(text);
+
+  static String? _normalizeSourceLanguage(String? code) {
+    final normalized = code?.trim().toLowerCase().replaceAll('_', '-');
+    if (normalized == null ||
+        normalized.isEmpty ||
+        normalized == 'und' ||
+        normalized == 'unknown' ||
+        normalized == 'auto') {
+      return null;
+    }
+    final primary = normalized.split('-').first;
+    if (primary == 'und' || !RegExp(r'^[a-z]{2,3}$').hasMatch(primary)) {
+      return null;
+    }
+    return switch (primary) {
+      'eng' => 'en',
+      'jpn' => 'ja',
+      'hin' => 'hi',
+      'tam' => 'ta',
+      'tel' => 'te',
+      'ben' => 'bn',
+      'kor' => 'ko',
+      'chi' || 'zho' => 'zh',
+      'spa' => 'es',
+      'fra' || 'fre' => 'fr',
+      'deu' || 'ger' => 'de',
+      'ita' => 'it',
+      'rus' => 'ru',
+      'ara' => 'ar',
+      'por' => 'pt',
+      _ => primary,
+    };
+  }
+
+  static bool _validTargetTranslation(
+    String translation,
+    AiSubtitleLanguage language,
+  ) {
+    final text = translation.trim();
+    if (text.isEmpty || !_containsLettersOrDigits(text)) return false;
+    final targetScript = switch (language.code) {
+      'bn' => RegExp(r'[\u0980-\u09FF]'),
+      'hi' || 'mr' || 'ne' => RegExp(r'[\u0900-\u097F]'),
+      'ta' => RegExp(r'[\u0B80-\u0BFF]'),
+      'te' => RegExp(r'[\u0C00-\u0C7F]'),
+      'ja' => RegExp(r'[\u3040-\u30FF\u4E00-\u9FFF]'),
+      'ko' => RegExp(r'[\uAC00-\uD7AF]'),
+      'zh' => RegExp(r'[\u3400-\u9FFF]'),
+      'ar' || 'fa' || 'ur' => RegExp(r'[\u0600-\u06FF]'),
+      'ru' || 'uk' || 'bg' || 'sr' => RegExp(r'[\u0400-\u052F]'),
+      _ => null,
+    };
+    return targetScript == null || targetScript.hasMatch(text);
   }
 
   Future<AiCaption?> _readLocalSidecarCaption(

@@ -47,6 +47,22 @@ class NovaAdMob {
     );
   }
 
+  void _showPremiumSnackBar(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message, style: const TextStyle(color: Colors.white)),
+          backgroundColor: const Color(0xE6181A20),
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 72),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+      );
+  }
+
   Future<bool> requirePremium(BuildContext context, String featureName) async {
     if (await hasPremiumPass()) return true;
     if (!context.mounted) return false;
@@ -72,9 +88,7 @@ class NovaAdMob {
     if (confirmed != true || !context.mounted) return false;
     final unlocked = await _watchTwoRewardedAds(context);
     if (unlocked && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Premium features unlocked for 24 hours')),
-      );
+      _showPremiumSnackBar(context, 'Premium features unlocked for 24 hours');
     }
     return unlocked;
   }
@@ -134,12 +148,9 @@ class NovaAdMob {
       if (ad == null) {
         await _savePremiumPass();
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Ad unavailable right now — Premium features unlocked for free!',
-              ),
-            ),
+          _showPremiumSnackBar(
+            context,
+            'Ad unavailable right now — Premium features unlocked for free!',
           );
         }
         return true;
@@ -149,12 +160,9 @@ class NovaAdMob {
       if (!rewarded) {
         await _savePremiumPass();
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Ad unavailable right now — Premium features unlocked for free!',
-              ),
-            ),
+          _showPremiumSnackBar(
+            context,
+            'Ad unavailable right now — Premium features unlocked for free!',
           );
         }
         return true;
