@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/nova_widgets.dart';
+import '../media/data/media_repository.dart';
 import '../media/domain/natural_sort.dart';
 import '../media/domain/video_file.dart';
 import '../media/presentation/media_providers.dart';
@@ -31,6 +32,8 @@ class _FolderVideosScreenState extends ConsumerState<FolderVideosScreen> {
   String sort = 'Name (A–Z)';
   String duration = 'All';
   String resolution = 'All';
+  bool isSelectingVideos = false;
+  final Set<String> selectedVideoIds = <String>{};
 
   @override
   void initState() {
@@ -101,163 +104,328 @@ class _FolderVideosScreenState extends ConsumerState<FolderVideosScreen> {
   @override
   Widget build(BuildContext context) {
     final videos = visibleVideos(ref.watch(mediaLibraryProvider));
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          onPressed: () => Navigator.of(context).maybePop(),
-          icon: const Icon(Icons.arrow_back_rounded),
-        ),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(
-                  Icons.folder_rounded,
-                  size: 15,
-                  color: NovaColors.cyan,
+    final selectionMode = isSelectingVideos;
+    final selectedVideos = videos
+        .where((file) => selectedVideoIds.contains(file.id))
+        .toList(growable: false);
+    final selectedBytes = selectedVideos.fold<int>(
+      0,
+      (total, file) => total + file.sizeBytes,
+    );
+    return PopScope(
+      canPop: !selectionMode,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && isSelectingVideos) {
+          setState(() {
+            isSelectingVideos = false;
+            selectedVideoIds.clear();
+          });
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: selectionMode
+              ? IconButton(
+                  tooltip: 'Exit selection',
+                  onPressed: () => setState(() {
+                    isSelectingVideos = false;
+                    selectedVideoIds.clear();
+                  }),
+                  icon: const Icon(Icons.close_rounded),
+                )
+              : IconButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.arrow_back_rounded),
                 ),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    widget.folder.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
+          title: selectionMode
+              ? Text(
+                  '${selectedVideos.length} selected • ${formatBytes(selectedBytes)}',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
                   ),
-                ),
-              ],
-            ),
-            Text(
-              'Folders  /  ${widget.folder.name}',
-              style: const TextStyle(
-                color: NovaColors.muted,
-                fontSize: 10,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            onPressed: _showOptions,
-            icon: const Icon(Icons.tune_rounded),
-          ),
-          IconButton(
-            onPressed: () {
-              setState(() => isGrid = !isGrid);
-              _savePreferences();
-            },
-            icon: Icon(
-              isGrid ? Icons.view_agenda_outlined : Icons.grid_view_rounded,
-            ),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 110),
-        children: [
-          GlassCard(
-            child: Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: NovaColors.violet.withValues(alpha: .14),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(widget.folder.icon, color: NovaColors.violet),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${widget.folder.count} videos',
-                        style: const TextStyle(fontWeight: FontWeight.w800),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '${formatBytes(widget.folder.sizeBytes)}  •  ${sort == 'Name (A–Z)' ? 'Natural episode order' : sort}',
-                        style: const TextStyle(
-                          color: NovaColors.muted,
-                          fontSize: 11,
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.folder_rounded,
+                          size: 15,
+                          color: NovaColors.cyan,
                         ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            widget.folder.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      'Folders  /  ${widget.folder.name}',
+                      style: const TextStyle(
+                        color: NovaColors.muted,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w500,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          if (videos.isEmpty)
+          actions: selectionMode
+              ? [
+                  IconButton(
+                    tooltip: selectedVideos.length == videos.length
+                        ? 'Deselect all'
+                        : 'Select all',
+                    onPressed: () => setState(() {
+                      if (videos.isNotEmpty &&
+                          selectedVideoIds.length == videos.length) {
+                        selectedVideoIds.clear();
+                        isSelectingVideos = false;
+                      } else {
+                        isSelectingVideos = true;
+                        selectedVideoIds
+                          ..clear()
+                          ..addAll(videos.map((file) => file.id));
+                      }
+                    }),
+                    icon: const Icon(Icons.select_all_rounded),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete selected',
+                    onPressed: selectedVideos.isEmpty
+                        ? null
+                        : () => _deleteSelectedVideos(selectedVideos),
+                    color: Colors.redAccent,
+                    icon: const Icon(Icons.delete_outline_rounded),
+                  ),
+                ]
+              : [
+                  IconButton(
+                    tooltip: 'Select videos',
+                    onPressed: videos.isEmpty
+                        ? null
+                        : () => setState(() => isSelectingVideos = true),
+                    icon: const Icon(Icons.checklist_rounded),
+                  ),
+                  IconButton(
+                    onPressed: _showOptions,
+                    icon: const Icon(Icons.tune_rounded),
+                  ),
+                  IconButton(
+                    onPressed: () {
+                      setState(() => isGrid = !isGrid);
+                      _savePreferences();
+                    },
+                    icon: Icon(
+                      isGrid
+                          ? Icons.view_agenda_outlined
+                          : Icons.grid_view_rounded,
+                    ),
+                  ),
+                ],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 110),
+          children: [
             GlassCard(
-              child: Column(
+              child: Row(
                 children: [
-                  const Icon(
-                    Icons.video_library_outlined,
-                    color: NovaColors.cyan,
-                    size: 40,
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: NovaColors.violet.withValues(alpha: .14),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(widget.folder.icon, color: NovaColors.violet),
                   ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'No videos match these filters',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Try clearing the duration or resolution filter.',
-                    style: TextStyle(color: NovaColors.muted, fontSize: 12),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${videos.length} videos',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${formatBytes(videos.fold<int>(0, (total, file) => total + file.sizeBytes))}  •  ${sort == 'Name (A–Z)' ? 'Natural episode order' : sort}',
+                          style: const TextStyle(
+                            color: NovaColors.muted,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
-            )
-          else if (isGrid)
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: videos.length,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 14,
-                mainAxisSpacing: 20,
-                childAspectRatio: .79,
-              ),
-              itemBuilder: (_, index) => VideoCard(
-                file: videos[index],
-                compact: true,
-                onTap: () => openPlayer(videos[index]),
-                onMore: () => showVideoActions(
-                  context,
-                  videos[index],
-                  onChanged: () =>
-                      ref.read(mediaLibraryProvider.notifier).load(force: true),
+            ),
+            const SizedBox(height: 16),
+            if (videos.isEmpty)
+              GlassCard(
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.video_library_outlined,
+                      color: NovaColors.cyan,
+                      size: 40,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'No videos match these filters',
+                      style: TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Try clearing the duration or resolution filter.',
+                      style: TextStyle(color: NovaColors.muted, fontSize: 12),
+                    ),
+                  ],
                 ),
-              ),
-            )
-          else
-            ...videos.map(
-              (file) => Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: VideoCard(
-                  file: file,
-                  onTap: () => openPlayer(file),
+              )
+            else if (isGrid)
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: videos.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  crossAxisSpacing: 14,
+                  mainAxisSpacing: 20,
+                  childAspectRatio: .79,
+                ),
+                itemBuilder: (_, index) => VideoCard(
+                  file: videos[index],
+                  compact: true,
+                  onTap: () => selectionMode
+                      ? _toggleVideoSelection(videos[index])
+                      : openPlayer(videos[index]),
+                  onLongPress: () => _startVideoSelection(videos[index]),
+                  selected: selectedVideoIds.contains(videos[index].id),
+                  selectionMode: selectionMode,
                   onMore: () => showVideoActions(
                     context,
-                    file,
+                    videos[index],
                     onChanged: () => ref
                         .read(mediaLibraryProvider.notifier)
                         .load(force: true),
                   ),
                 ),
+              )
+            else
+              ...videos.map(
+                (file) => Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: VideoCard(
+                    file: file,
+                    onTap: () => selectionMode
+                        ? _toggleVideoSelection(file)
+                        : openPlayer(file),
+                    onLongPress: () => _startVideoSelection(file),
+                    selected: selectedVideoIds.contains(file.id),
+                    selectionMode: selectionMode,
+                    onMore: () => showVideoActions(
+                      context,
+                      file,
+                      onChanged: () => ref
+                          .read(mediaLibraryProvider.notifier)
+                          .load(force: true),
+                    ),
+                  ),
+                ),
               ),
-            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _startVideoSelection(VideoFile file) => setState(() {
+    isSelectingVideos = true;
+    selectedVideoIds.add(file.id);
+  });
+
+  void _toggleVideoSelection(VideoFile file) => setState(() {
+    if (!selectedVideoIds.remove(file.id)) selectedVideoIds.add(file.id);
+    if (selectedVideoIds.isEmpty) isSelectingVideos = false;
+  });
+
+  Future<void> _deleteSelectedVideos(List<VideoFile> selected) async {
+    final totalBytes = selected.fold<int>(
+      0,
+      (total, file) => total + file.sizeBytes,
+    );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: NovaColors.surfaceElevated,
+        title: Text('Delete ${selected.length} videos?'),
+        content: Text(
+          'This will permanently remove ${selected.length} selected videos (~${formatBytes(totalBytes)}) from your device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            child: const Text('Delete'),
+          ),
         ],
       ),
     );
+    if (!mounted) return;
+    if (confirmed != true) {
+      _showDeleteMessage('Deletion cancelled');
+      return;
+    }
+    final result = await const MediaRepository().deleteFilesBatch(
+      paths: selected.map((file) => file.path).toList(growable: false),
+    );
+    if (!mounted) return;
+    final deleted = result.deletedPaths;
+    ref.read(mediaLibraryProvider.notifier).removeDeletedPaths(deleted);
+    final deletedIds = selected
+        .where((file) => deleted.contains(file.path))
+        .map((file) => file.id)
+        .toSet();
+    await const MediaRepository().removePlaybackHistoryEntries(deletedIds);
+    setState(() {
+      isSelectingVideos = false;
+      selectedVideoIds.clear();
+    });
+    await ref.read(mediaLibraryProvider.notifier).load(force: true);
+    if (!mounted) return;
+    final message = result.cancelled
+        ? (deleted.isEmpty
+              ? 'Deletion cancelled'
+              : 'Deleted ${deleted.length} videos; remaining cancelled')
+        : deleted.isNotEmpty
+        ? 'Deleted ${deleted.length} videos'
+        : 'Could not delete ${result.failedCount} videos';
+    _showDeleteMessage(message);
+  }
+
+  void _showDeleteMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message, style: const TextStyle(color: Colors.white)),
+          backgroundColor: const Color(0xE6181A20),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   void _showOptions() {

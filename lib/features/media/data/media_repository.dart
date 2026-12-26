@@ -458,6 +458,35 @@ class MediaRepository {
     await prefs.remove(_progressKey);
   }
 
+  Future<void> removePlaybackHistoryEntries(Set<String> videoIds) async {
+    if (videoIds.isEmpty) return;
+    final current = await readPlaybackHistory();
+    var changed = false;
+    for (final id in videoIds) {
+      changed = current.remove(id) != null || changed;
+    }
+    if (!changed) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _historyKey,
+      jsonEncode(current.map((key, value) => MapEntry(key, value.toJson()))),
+    );
+    final legacyRaw = prefs.getString(_progressKey);
+    if (legacyRaw != null) {
+      try {
+        final decoded = jsonDecode(legacyRaw);
+        if (decoded is Map<String, dynamic>) {
+          for (final id in videoIds) {
+            decoded.remove(id);
+          }
+          await prefs.setString(_progressKey, jsonEncode(decoded));
+        }
+      } catch (_) {
+        await prefs.remove(_progressKey);
+      }
+    }
+  }
+
   List<FolderSummary> foldersFor(List<VideoFile> files) {
     return files
         .groupListsBy((file) => file.folderName)

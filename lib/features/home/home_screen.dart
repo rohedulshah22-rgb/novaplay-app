@@ -31,6 +31,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   final searchController = TextEditingController();
   bool isGrid = true;
+  bool isSelectingVideos = false;
   final Set<String> selectedVideoIds = <String>{};
 
   @override
@@ -158,263 +159,301 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         .toList();
     final files = library.filteredFiles;
 
-    final selectionMode = selectedVideoIds.isNotEmpty;
+    final selectionMode = isSelectingVideos;
 
-    return Scaffold(
-      bottomNavigationBar: const NovaBannerAd(),
-      body: SafeArea(
-        child: RefreshIndicator(
-          color: NovaColors.cyan,
-          backgroundColor: NovaColors.surfaceElevated,
-          onRefresh: () => media.load(force: true),
-          child: CustomScrollView(
-            slivers: [
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 120),
-                sliver: SliverList(
-                  delegate: SliverChildListDelegate([
-                    if (selectionMode)
-                      _VideoSelectionBar(
-                        count: selectedVideoIds.length,
-                        allSelected:
-                            files.isNotEmpty &&
-                            selectedVideoIds.length == files.length,
-                        onSelectAll: () => _selectAllVideos(files),
-                        onDelete: () => _deleteSelectedVideos(files),
-                        onClose: () => setState(selectedVideoIds.clear),
-                      ),
-                    _Header(
-                      onResume: resume.isEmpty
-                          ? null
-                          : () => openPlayer(resume.first),
-                      onSettings: () =>
-                          ref.read(appTabProvider.notifier).select(4),
-                    ),
-                    const SizedBox(height: 25),
-                    Text(
-                      'Your offline cinema',
-                      style: Theme.of(context).textTheme.headlineMedium
-                          ?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -1.2,
-                          ),
-                    ),
-                    const SizedBox(height: 7),
-                    const Text(
-                      'Everything you downloaded. One calm place to watch.',
-                      style: TextStyle(color: NovaColors.muted, fontSize: 14),
-                    ),
-                    const SizedBox(height: 16),
-                    GlassCard(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Row(
-                            children: [
-                              Icon(
-                                Icons.flash_on_rounded,
-                                color: NovaColors.cyan,
+    return PopScope(
+      canPop: !selectionMode,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && isSelectingVideos) {
+          setState(() {
+            isSelectingVideos = false;
+            selectedVideoIds.clear();
+          });
+        }
+      },
+      child: Scaffold(
+        bottomNavigationBar: const NovaBannerAd(),
+        body: SafeArea(
+          child: RefreshIndicator(
+            color: NovaColors.cyan,
+            backgroundColor: NovaColors.surfaceElevated,
+            onRefresh: () => media.load(force: true),
+            child: CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 120),
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate([
+                      if (selectionMode)
+                        _VideoSelectionBar(
+                          count: selectedVideoIds.length,
+                          totalBytes: files
+                              .where(
+                                (file) => selectedVideoIds.contains(file.id),
+                              )
+                              .fold<int>(
+                                0,
+                                (total, file) => total + file.sizeBytes,
                               ),
-                              SizedBox(width: 8),
-                              Text(
-                                'Quick Tools',
-                                style: TextStyle(fontWeight: FontWeight.w900),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            'Convert, cut, and make the most of your offline media.',
-                            style: TextStyle(
-                              color: NovaColors.muted,
-                              fontSize: 12,
+                          allSelected:
+                              files.isNotEmpty &&
+                              selectedVideoIds.length == files.length,
+                          onSelectAll: () => _selectAllVideos(files),
+                          onDelete: () => _deleteSelectedVideos(files),
+                          onClose: () => setState(() {
+                            isSelectingVideos = false;
+                            selectedVideoIds.clear();
+                          }),
+                        ),
+                      if (!selectionMode)
+                        _Header(
+                          onResume: resume.isEmpty
+                              ? null
+                              : () => openPlayer(resume.first),
+                          onSettings: () =>
+                              ref.read(appTabProvider.notifier).select(4),
+                        ),
+                      const SizedBox(height: 25),
+                      Text(
+                        'Your offline cinema',
+                        style: Theme.of(context).textTheme.headlineMedium
+                            ?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -1.2,
                             ),
-                          ),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              ActionChip(
-                                avatar: Icon(
-                                  Icons.audiotrack_rounded,
-                                  size: 18,
+                      ),
+                      const SizedBox(height: 7),
+                      const Text(
+                        'Everything you downloaded. One calm place to watch.',
+                        style: TextStyle(color: NovaColors.muted, fontSize: 14),
+                      ),
+                      const SizedBox(height: 16),
+                      GlassCard(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Row(
+                              children: [
+                                Icon(
+                                  Icons.flash_on_rounded,
                                   color: NovaColors.cyan,
                                 ),
-                                label: Text('Video to MP3'),
-                                onPressed: () {
-                                  _openVideoToMp3();
-                                },
-                              ),
-                              ActionChip(
-                                avatar: Icon(
-                                  Icons.content_cut_rounded,
-                                  size: 18,
-                                  color: NovaColors.violet,
+                                SizedBox(width: 8),
+                                Text(
+                                  'Quick Tools',
+                                  style: TextStyle(fontWeight: FontWeight.w900),
                                 ),
-                                label: Text('Audio Cutter / Ringtone'),
-                                onPressed: _openAudioCutter,
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Convert, cut, and make the most of your offline media.',
+                              style: TextStyle(
+                                color: NovaColors.muted,
+                                fontSize: 12,
                               ),
-                            ],
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                ActionChip(
+                                  avatar: Icon(
+                                    Icons.audiotrack_rounded,
+                                    size: 18,
+                                    color: NovaColors.cyan,
+                                  ),
+                                  label: Text('Video to MP3'),
+                                  onPressed: () {
+                                    _openVideoToMp3();
+                                  },
+                                ),
+                                ActionChip(
+                                  avatar: Icon(
+                                    Icons.content_cut_rounded,
+                                    size: 18,
+                                    color: NovaColors.violet,
+                                  ),
+                                  label: Text('Audio Cutter / Ringtone'),
+                                  onPressed: _openAudioCutter,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      TextField(
+                        controller: searchController,
+                        onChanged: media.setQuery,
+                        decoration: InputDecoration(
+                          hintText: 'Search videos, folders…',
+                          prefixIcon: const Icon(Icons.search_rounded),
+                          suffixIcon: IconButton(
+                            onPressed: _showFilters,
+                            icon: const Icon(Icons.tune_rounded),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 26),
+                      if (resume.isNotEmpty) ...[
+                        SectionTitle(
+                          title: 'Resume watching',
+                          action: 'See all',
+                          onAction: () => _scrollToLibrary(),
+                        ),
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          height: 206,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: resume.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 14),
+                            itemBuilder: (_, index) => _ResumeCard(
+                              file: resume[index],
+                              onTap: () => openPlayer(resume[index]),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 30),
+                      ],
+                      SectionTitle(
+                        title: 'Smart folders',
+                        action: 'Manage',
+                        onAction: () =>
+                            ref.read(appTabProvider.notifier).select(1),
+                      ),
+                      const SizedBox(height: 14),
+                      if (folders.isEmpty)
+                        const _EmptyFolders()
+                      else
+                        SizedBox(
+                          height: 112,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: folders.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 11),
+                            itemBuilder: (_, index) => _FolderCard(
+                              folder: folders[index],
+                              onTap: () =>
+                                  _openFolder(folders[index], library.files),
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: 30),
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: SectionTitle(title: 'All videos'),
+                          ),
+                          if (!selectionMode)
+                            IconButton(
+                              tooltip: 'Select videos',
+                              onPressed: files.isEmpty
+                                  ? null
+                                  : () => setState(
+                                      () => isSelectingVideos = true,
+                                    ),
+                              icon: const Icon(Icons.checklist_rounded),
+                            ),
+                          IconButton(
+                            onPressed: () => setState(() => isGrid = !isGrid),
+                            icon: Icon(
+                              isGrid
+                                  ? Icons.view_agenda_outlined
+                                  : Icons.grid_view_rounded,
+                              color: NovaColors.muted,
+                            ),
                           ),
                         ],
                       ),
-                    ),
-                    const SizedBox(height: 20),
-                    TextField(
-                      controller: searchController,
-                      onChanged: media.setQuery,
-                      decoration: InputDecoration(
-                        hintText: 'Search videos, folders…',
-                        prefixIcon: const Icon(Icons.search_rounded),
-                        suffixIcon: IconButton(
-                          onPressed: _showFilters,
-                          icon: const Icon(Icons.tune_rounded),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 26),
-                    if (resume.isNotEmpty) ...[
-                      SectionTitle(
-                        title: 'Resume watching',
-                        action: 'See all',
-                        onAction: () => _scrollToLibrary(),
-                      ),
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        height: 206,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: resume.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 14),
-                          itemBuilder: (_, index) => _ResumeCard(
-                            file: resume[index],
-                            onTap: () => openPlayer(resume[index]),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 30),
-                    ],
-                    SectionTitle(
-                      title: 'Smart folders',
-                      action: 'Manage',
-                      onAction: () =>
-                          ref.read(appTabProvider.notifier).select(1),
-                    ),
-                    const SizedBox(height: 14),
-                    if (folders.isEmpty)
-                      const _EmptyFolders()
-                    else
-                      SizedBox(
-                        height: 112,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: folders.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 11),
-                          itemBuilder: (_, index) => _FolderCard(
-                            folder: folders[index],
-                            onTap: () =>
-                                _openFolder(folders[index], library.files),
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 30),
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: SectionTitle(title: 'All videos'),
-                        ),
-                        IconButton(
-                          onPressed: () => setState(() => isGrid = !isGrid),
-                          icon: Icon(
-                            isGrid
-                                ? Icons.view_agenda_outlined
-                                : Icons.grid_view_rounded,
-                            color: NovaColors.muted,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    if (!library.hasPermission)
-                      _PermissionCard(
-                        description: library.permissionDescription,
-                        onRequest: media.requestPermissionFromBanner,
-                        onSettings: library.needsPermissionSettings
-                            ? media.openPermissionSettings
-                            : null,
-                      )
-                    else if (library.isScanning && library.files.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 42),
-                        child: Center(
-                          child: CircularProgressIndicator(
-                            color: NovaColors.cyan,
-                          ),
-                        ),
-                      )
-                    else if (library.errorMessage != null)
-                      _ErrorCard(
-                        message: library.errorMessage!,
-                        onRetry: () => media.load(force: true),
-                      )
-                    else if (files.isEmpty)
-                      _EmptyLibrary(onRefresh: () => media.load(force: true))
-                    else if (isGrid)
-                      GridView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: files.length,
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 2,
-                              crossAxisSpacing: 14,
-                              mainAxisSpacing: 20,
-                              childAspectRatio: .79,
+                      const SizedBox(height: 8),
+                      if (!library.hasPermission)
+                        _PermissionCard(
+                          description: library.permissionDescription,
+                          onRequest: media.requestPermissionFromBanner,
+                          onSettings: library.needsPermissionSettings
+                              ? media.openPermissionSettings
+                              : null,
+                        )
+                      else if (library.isScanning && library.files.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 42),
+                          child: Center(
+                            child: CircularProgressIndicator(
+                              color: NovaColors.cyan,
                             ),
-                        itemBuilder: (_, index) => VideoCard(
-                          file: files[index],
-                          compact: true,
-                          onTap: () => selectionMode
-                              ? _toggleVideoSelection(files[index])
-                              : openPlayer(files[index]),
-                          onLongPress: () => _startVideoSelection(files[index]),
-                          selected: selectedVideoIds.contains(files[index].id),
-                          selectionMode: selectionMode,
-                          onFavorite: () =>
-                              _toggleVideoFavorite(files[index].id),
-                          onMore: () => showVideoActions(
-                            context,
-                            files[index],
-                            onChanged: () => media.load(force: true),
                           ),
-                        ),
-                      )
-                    else
-                      ...files.map(
-                        (file) => Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: VideoCard(
-                            file: file,
+                        )
+                      else if (library.errorMessage != null)
+                        _ErrorCard(
+                          message: library.errorMessage!,
+                          onRetry: () => media.load(force: true),
+                        )
+                      else if (files.isEmpty)
+                        _EmptyLibrary(onRefresh: () => media.load(force: true))
+                      else if (isGrid)
+                        GridView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: files.length,
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 2,
+                                crossAxisSpacing: 14,
+                                mainAxisSpacing: 20,
+                                childAspectRatio: .79,
+                              ),
+                          itemBuilder: (_, index) => VideoCard(
+                            file: files[index],
+                            compact: true,
                             onTap: () => selectionMode
-                                ? _toggleVideoSelection(file)
-                                : openPlayer(file),
-                            onLongPress: () => _startVideoSelection(file),
-                            selected: selectedVideoIds.contains(file.id),
+                                ? _toggleVideoSelection(files[index])
+                                : openPlayer(files[index]),
+                            onLongPress: () =>
+                                _startVideoSelection(files[index]),
+                            selected: selectedVideoIds.contains(
+                              files[index].id,
+                            ),
                             selectionMode: selectionMode,
-                            onFavorite: () => _toggleVideoFavorite(file.id),
+                            onFavorite: () =>
+                                _toggleVideoFavorite(files[index].id),
                             onMore: () => showVideoActions(
                               context,
-                              file,
+                              files[index],
                               onChanged: () => media.load(force: true),
                             ),
                           ),
+                        )
+                      else
+                        ...files.map(
+                          (file) => Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: VideoCard(
+                              file: file,
+                              onTap: () => selectionMode
+                                  ? _toggleVideoSelection(file)
+                                  : openPlayer(file),
+                              onLongPress: () => _startVideoSelection(file),
+                              selected: selectedVideoIds.contains(file.id),
+                              selectionMode: selectionMode,
+                              onFavorite: () => _toggleVideoFavorite(file.id),
+                              onMore: () => showVideoActions(
+                                context,
+                                file,
+                                onChanged: () => media.load(force: true),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                  ]),
+                    ]),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -437,12 +476,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   void _startVideoSelection(VideoFile file) {
-    setState(() => selectedVideoIds.add(file.id));
+    setState(() {
+      isSelectingVideos = true;
+      selectedVideoIds.add(file.id);
+    });
   }
 
   void _toggleVideoSelection(VideoFile file) {
     setState(() {
       if (!selectedVideoIds.remove(file.id)) selectedVideoIds.add(file.id);
+      if (selectedVideoIds.isEmpty) isSelectingVideos = false;
     });
   }
 
@@ -450,7 +493,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     setState(() {
       if (selectedVideoIds.length == files.length) {
         selectedVideoIds.clear();
+        isSelectingVideos = false;
       } else {
+        isSelectingVideos = true;
         selectedVideoIds
           ..clear()
           ..addAll(files.map((file) => file.id));
@@ -463,12 +508,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         .where((file) => selectedVideoIds.contains(file.id))
         .toList(growable: false);
     if (selected.isEmpty) return;
+    final totalBytes = selected.fold<int>(
+      0,
+      (total, file) => total + file.sizeBytes,
+    );
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text('Delete ${selected.length} items?'),
+        backgroundColor: NovaColors.surfaceElevated,
+        title: Text('Delete ${selected.length} videos?'),
         content: Text(
-          'Delete ${selected.length} items permanently from device?',
+          'This will permanently remove ${selected.length} selected videos (~${formatBytes(totalBytes)}) from your device.',
         ),
         actions: [
           TextButton(
@@ -483,29 +533,45 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (!mounted) return;
+    if (confirmed != true) {
+      _showVideoDeleteMessage('Deletion cancelled');
+      return;
+    }
     final result = await const MediaRepository().deleteFilesBatch(
       paths: selected.map((file) => file.path).toList(growable: false),
     );
     if (!mounted) return;
     final deletedPaths = result.deletedPaths.toSet();
     ref.read(mediaLibraryProvider.notifier).removeDeletedPaths(deletedPaths);
-    setState(selectedVideoIds.clear);
+    final deletedIds = selected
+        .where((file) => deletedPaths.contains(file.path))
+        .map((file) => file.id)
+        .toSet();
+    await const MediaRepository().removePlaybackHistoryEntries(deletedIds);
+    setState(() {
+      isSelectingVideos = false;
+      selectedVideoIds.clear();
+    });
     await ref.read(mediaLibraryProvider.notifier).load(force: true);
     if (!mounted) return;
     final message = result.cancelled
         ? (result.deletedPaths.isEmpty
               ? 'Deletion cancelled'
-              : 'Deleted ${result.deletedPaths.length} items; remaining cancelled')
+              : 'Deleted ${result.deletedPaths.length} videos; remaining cancelled')
         : result.deletedPaths.isNotEmpty
-        ? 'Deleted ${result.deletedPaths.length} items'
-        : 'Could not delete ${result.failedCount} items';
+        ? 'Deleted ${result.deletedPaths.length} videos'
+        : 'Could not delete ${result.failedCount} videos';
+    _showVideoDeleteMessage(message);
+  }
+
+  void _showVideoDeleteMessage(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: Text(message, style: const TextStyle(color: Colors.white)),
-          backgroundColor: const Color(0xE61E1E1E),
+          backgroundColor: const Color(0xE6181A20),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -613,6 +679,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 class _VideoSelectionBar extends StatelessWidget {
   const _VideoSelectionBar({
     required this.count,
+    required this.totalBytes,
     required this.allSelected,
     required this.onSelectAll,
     required this.onDelete,
@@ -620,6 +687,7 @@ class _VideoSelectionBar extends StatelessWidget {
   });
 
   final int count;
+  final int totalBytes;
   final bool allSelected;
   final VoidCallback onSelectAll;
   final VoidCallback onDelete;
@@ -633,7 +701,7 @@ class _VideoSelectionBar extends StatelessWidget {
         IconButton(onPressed: onClose, icon: const Icon(Icons.close_rounded)),
         Expanded(
           child: Text(
-            '$count selected',
+            '$count selected • ${formatBytes(totalBytes)}',
             style: const TextStyle(fontWeight: FontWeight.w800),
           ),
         ),
@@ -688,7 +756,7 @@ class _Header extends StatelessWidget {
           ),
           SizedBox(width: 6),
           Text(
-            'v1.1.17',
+            'v1.1.18',
             style: TextStyle(
               color: NovaColors.muted,
               fontSize: 10,
