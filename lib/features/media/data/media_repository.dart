@@ -52,6 +52,18 @@ class StorageVolumeInfo {
       );
 }
 
+class MediaDeleteBatchResult {
+  const MediaDeleteBatchResult({
+    required this.deletedPaths,
+    required this.cancelled,
+    required this.failedCount,
+  });
+
+  final Set<String> deletedPaths;
+  final bool cancelled;
+  final int failedCount;
+}
+
 class MediaRepository {
   const MediaRepository();
 
@@ -383,6 +395,61 @@ class MediaRepository {
     if (contentUri != null) arguments['uri'] = contentUri;
     if (requestConsent) arguments['requestConsent'] = 'true';
     await _mediaChannel.invokeMethod<void>('deleteMedia', arguments);
+  }
+
+  Future<MediaDeleteBatchResult> deleteFilesBatch({
+    required List<String> paths,
+  }) async {
+    final uniquePaths = paths.where((path) => path.isNotEmpty).toSet().toList();
+    if (uniquePaths.isEmpty) {
+      return const MediaDeleteBatchResult(
+        deletedPaths: {},
+        cancelled: false,
+        failedCount: 0,
+      );
+    }
+    if (!Platform.isAndroid) {
+      final deleted = <String>{};
+      var failed = 0;
+      for (final path in uniquePaths) {
+        try {
+          final file = File(path);
+          if (!await file.exists()) {
+            deleted.add(path);
+          } else {
+            await file.delete();
+            deleted.add(path);
+          }
+        } on FileSystemException {
+          failed++;
+        }
+      }
+      return MediaDeleteBatchResult(
+        deletedPaths: deleted,
+        cancelled: false,
+        failedCount: failed,
+      );
+    }
+    try {
+      final response = await _mediaChannel.invokeMapMethod<Object?, Object?>(
+        'deleteMediaBatch',
+        {'paths': uniquePaths},
+      );
+      final deletedPaths = (response?['deletedPaths'] as List<dynamic>? ?? [])
+          .whereType<String>()
+          .toSet();
+      return MediaDeleteBatchResult(
+        deletedPaths: deletedPaths,
+        cancelled: response?['cancelled'] == true,
+        failedCount: (response?['failedCount'] as num?)?.toInt() ?? 0,
+      );
+    } on PlatformException {
+      return MediaDeleteBatchResult(
+        deletedPaths: const {},
+        cancelled: false,
+        failedCount: uniquePaths.length,
+      );
+    }
   }
 
   Future<void> clearPlaybackHistory() async {

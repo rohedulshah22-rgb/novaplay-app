@@ -186,6 +186,15 @@ class MediaLibraryNotifier extends Notifier<MediaLibraryState> {
     }
   }
 
+  void removeDeletedPaths(Set<String> paths) {
+    if (paths.isEmpty) return;
+    state = state.copyWith(
+      files: state.files
+          .where((file) => !paths.contains(file.path))
+          .toList(growable: false),
+    );
+  }
+
   Future<void> onAppResumed() async {
     final permission = await repository.permissionState();
     final changed =

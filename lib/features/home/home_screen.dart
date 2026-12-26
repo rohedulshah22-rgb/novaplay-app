@@ -488,27 +488,31 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    try {
-      for (final file in selected) {
-        await const MediaRepository().deleteFile(
-          path: file.path,
-          contentUri: file.contentUri,
-        );
-      }
-      await ref.read(mediaLibraryProvider.notifier).load(force: true);
-      if (mounted) {
-        setState(selectedVideoIds.clear);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${selected.length} files deleted')),
-        );
-      }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not delete selected files: $error')),
-        );
-      }
-    }
+    final result = await const MediaRepository().deleteFilesBatch(
+      paths: selected.map((file) => file.path).toList(growable: false),
+    );
+    if (!mounted) return;
+    final deletedPaths = result.deletedPaths.toSet();
+    ref.read(mediaLibraryProvider.notifier).removeDeletedPaths(deletedPaths);
+    setState(selectedVideoIds.clear);
+    await ref.read(mediaLibraryProvider.notifier).load(force: true);
+    if (!mounted) return;
+    final message = result.cancelled
+        ? (result.deletedPaths.isEmpty
+              ? 'Deletion cancelled'
+              : 'Deleted ${result.deletedPaths.length} items; remaining cancelled')
+        : result.deletedPaths.isNotEmpty
+        ? 'Deleted ${result.deletedPaths.length} items'
+        : 'Could not delete ${result.failedCount} items';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message, style: const TextStyle(color: Colors.white)),
+          backgroundColor: const Color(0xE61E1E1E),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   void _showFilters() {
@@ -688,7 +692,7 @@ class _Header extends StatelessWidget {
           ),
           SizedBox(width: 6),
           Text(
-            'v1.1.14',
+            'v1.1.15',
             style: TextStyle(
               color: NovaColors.muted,
               fontSize: 10,

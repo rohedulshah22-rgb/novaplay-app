@@ -340,30 +340,39 @@ class _MusicScreenState extends ConsumerState<MusicScreen>
       ),
     );
     if (confirmed != true || !mounted) return;
-    try {
-      for (final song in selected) {
-        await const MediaRepository().deleteFile(
-          path: song.data,
-          contentUri: _audioContentUri(song),
-          requestConsent: true,
-        );
-      }
-      if (mounted) {
-        final deletedIds = selected.map((song) => song.id).toSet();
-        setState(() {
-          songs = songs
-              .where((song) => !deletedIds.contains(song.id))
-              .toList(growable: false);
-        });
-      }
-      await _refresh();
-      if (mounted) {
-        setState(selectedSongIds.clear);
-        _message('Audio file deleted');
-      }
-    } catch (error) {
-      if (mounted) _message('Could not delete selected files: $error');
-    }
+    final result = await const MediaRepository().deleteFilesBatch(
+      paths: selected.map((song) => song.data).toList(growable: false),
+    );
+    if (!mounted) return;
+    ref.read(mediaLibraryProvider.notifier).removeDeletedPaths(result.deletedPaths);
+    final deletedIds = selected
+        .where((song) => result.deletedPaths.contains(song.data))
+        .map((song) => song.id)
+        .toSet();
+    setState(() {
+      songs = songs
+          .where((song) => !deletedIds.contains(song.id))
+          .toList(growable: false);
+      selectedSongIds.clear();
+    });
+    await _refresh();
+    if (!mounted) return;
+    final message = result.cancelled
+        ? (result.deletedPaths.isEmpty
+              ? 'Deletion cancelled'
+              : 'Deleted ${result.deletedPaths.length} items; remaining cancelled')
+        : result.deletedPaths.isNotEmpty
+        ? 'Deleted ${result.deletedPaths.length} items'
+        : 'Could not delete ${result.failedCount} items';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message, style: const TextStyle(color: Colors.white)),
+          backgroundColor: const Color(0xE61E1E1E),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   Future<void> _setOriginalTone(SongModel song, String type) async {

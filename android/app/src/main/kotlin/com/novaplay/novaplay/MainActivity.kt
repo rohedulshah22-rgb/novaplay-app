@@ -50,6 +50,7 @@ class MainActivity : AudioServiceFragmentActivity() {
         private const val ACTION_PLAY_PAUSE = "play_pause"
         private const val ACTION_CLOSE = "close"
         private const val TOOL_NOTIFICATION_CHANNEL = "com.novaplay.media_tools"
+        private const val BATCH_DELETE_REQUEST_CODE = 4014
     }
 
     private val playerChannelName = "com.novaplay/player"
@@ -59,6 +60,7 @@ class MainActivity : AudioServiceFragmentActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingDeleteResult: MethodChannel.Result? = null
+    private var pendingBatchDelete: PendingBatchDelete? = null
     private var playerChannel: MethodChannel? = null
     private var notificationTapPending = false
     private var equalizer: Equalizer? = null
@@ -127,6 +129,7 @@ class MainActivity : AudioServiceFragmentActivity() {
                 "moveToVault" -> moveToVault(call, result)
                 "restoreFromVault" -> restoreFromVault(call, result)
                 "deleteMedia" -> deleteMedia(call, result)
+                "deleteMediaBatch" -> deleteMediaBatch(call, result)
                 else -> result.notImplemented()
             }
         }
@@ -454,6 +457,24 @@ class MainActivity : AudioServiceFragmentActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == BATCH_DELETE_REQUEST_CODE) {
+            val pending = pendingBatchDelete ?: return
+            if (resultCode != RESULT_OK) {
+                val remaining = pending.batches.drop(pending.batchIndex)
+                    .flatten()
+                    .map { it.second }
+                    .distinct()
+                pending.failedCount += remaining.size
+                pendingBatchDelete = null
+                pending.result.success(batchDeleteResult(pending, cancelled = true))
+                return
+            }
+            pending.deletedPaths += pending.batches[pending.batchIndex]
+                .map { it.second }
+            pending.batchIndex++
+            launchNextBatchDelete(pending)
+            return
+        }
         if (requestCode == deleteRequestCode) {
             val pending = pendingDeleteResult
             pendingDeleteResult = null
@@ -465,6 +486,171 @@ class MainActivity : AudioServiceFragmentActivity() {
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private data class PendingBatchDelete(
+        val result: MethodChannel.Result,
+        val batches: List<List<Pair<Uri, String>>>,
+        val deletedPaths: MutableSet<String>,
+        var failedCount: Int,
+        var batchIndex: Int = 0,
+    )
+
+    private fun batchDeleteResult(
+        pending: PendingBatchDelete,
+        cancelled: Boolean,
+    ): Map<String, Any> = mapOf(
+        "deletedPaths" to pending.deletedPaths.toList(),
+        "cancelled" to cancelled,
+        "failedCount" to pending.failedCount,
+    )
+
+    private fun launchNextBatchDelete(pending: PendingBatchDelete) {
+        if (pending.batchIndex >= pending.batches.size) {
+            pendingBatchDelete = null
+            pending.result.success(batchDeleteResult(pending, cancelled = false))
+            return
+        }
+        try {
+            val uris = pending.batches[pending.batchIndex].map { it.first }
+            val request = MediaStore.createDeleteRequest(contentResolver, uris)
+            startIntentSenderForResult(
+                request.intentSender,
+                BATCH_DELETE_REQUEST_CODE,
+                null,
+                0,
+                0,
+                0,
+            )
+        } catch (_: Exception) {
+            val remaining = pending.batches.drop(pending.batchIndex)
+                .flatten()
+                .map { it.second }
+                .distinct()
+            pending.failedCount += remaining.size
+            pendingBatchDelete = null
+            pending.result.success(batchDeleteResult(pending, cancelled = false))
+        }
+    }
+
+    private fun deleteMediaBatch(call: MethodCall, result: MethodChannel.Result) {
+        val paths = call.argument<List<String>>("paths")
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            .orEmpty()
+        if (paths.isEmpty()) {
+            result.success(mapOf("deletedPaths" to emptyList<String>(), "cancelled" to false, "failedCount" to 0))
+            return
+        }
+        executor.execute {
+            val deletedPaths = linkedSetOf<String>()
+            val remainingPaths = mutableListOf<String>()
+            var failedCount = 0
+            for (path in paths) {
+                if (path.startsWith("content://")) {
+                    remainingPaths += path
+                    continue
+                }
+                try {
+                    val file = File(path)
+                    if (!file.exists() || file.delete()) {
+                        deletedPaths += path
+                        MediaScannerConnection.scanFile(this, arrayOf(path), null, null)
+                    } else {
+                        remainingPaths += path
+                    }
+                } catch (_: SecurityException) {
+                    remainingPaths += path
+                } catch (_: Exception) {
+                    failedCount++
+                }
+            }
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                for (path in remainingPaths) {
+                    try {
+                        val uri = resolveTypedMediaUri(path)
+                        if (uri != null && contentResolver.delete(uri, null, null) > 0) {
+                            deletedPaths += path
+                            MediaScannerConnection.scanFile(this, arrayOf(path), null, null)
+                        } else {
+                            failedCount++
+                        }
+                    } catch (_: Exception) {
+                        failedCount++
+                    }
+                }
+                runOnUiThread {
+                    result.success(
+                        mapOf(
+                            "deletedPaths" to deletedPaths.toList(),
+                            "cancelled" to false,
+                            "failedCount" to failedCount,
+                        ),
+                    )
+                }
+                return@execute
+            }
+
+            val pendingUris = mutableListOf<Pair<Uri, String>>()
+            for (path in remainingPaths) {
+                try {
+                    val uri = resolveTypedMediaUri(path)
+                    if (uri == null) failedCount++ else pendingUris += uri to path
+                } catch (_: Exception) {
+                    failedCount++
+                }
+            }
+            val batches = pendingUris.distinctBy { it.first }
+                .chunked(100)
+            val pending = PendingBatchDelete(
+                result = result,
+                batches = batches,
+                deletedPaths = deletedPaths,
+                failedCount = failedCount,
+            )
+            runOnUiThread {
+                if (pendingDeleteResult != null || pendingBatchDelete != null) {
+                    result.success(
+                        mapOf(
+                            "deletedPaths" to deletedPaths.toList(),
+                            "cancelled" to false,
+                            "failedCount" to failedCount + remainingPaths.size,
+                        ),
+                    )
+                } else if (batches.isEmpty()) {
+                    result.success(batchDeleteResult(pending, cancelled = false))
+                } else {
+                    pendingBatchDelete = pending
+                    launchNextBatchDelete(pending)
+                }
+            }
+        }
+    }
+
+    private fun resolveTypedMediaUri(path: String): Uri? {
+        val extension = path.substringAfterLast('.', "").lowercase()
+        val isAudio = extension in setOf("mp3", "m4a", "aac", "wav", "ogg", "oga", "flac", "amr", "3gp", "opus", "wma")
+        val collection = if (isAudio) {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        val idColumn = MediaStore.MediaColumns._ID
+        val dataColumn = MediaStore.MediaColumns.DATA
+        contentResolver.query(
+            collection,
+            arrayOf(idColumn),
+            "$dataColumn = ?",
+            arrayOf(path),
+            null,
+        )?.use { cursor ->
+            val idIndex = cursor.getColumnIndex(idColumn)
+            if (idIndex >= 0 && cursor.moveToFirst()) {
+                return ContentUris.withAppendedId(collection, cursor.getLong(idIndex))
+            }
+        }
+        return null
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
