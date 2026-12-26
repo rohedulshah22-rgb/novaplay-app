@@ -20,6 +20,7 @@ import '../player/player_screen.dart';
 import '../music/audio_cutter_screen.dart';
 import '../music/music_audio_service.dart';
 import 'package:on_audio_query/on_audio_query.dart';
+import '../../widgets/video_to_mp3_picker_sheet.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -58,46 +59,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           }();
     final selected = await showModalBottomSheet<VideoFile>(
       context: context,
-      showDragHandle: true,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (sheetContext) => FutureBuilder<List<VideoFile>>(
-        future: videosFuture,
-        builder: (context, snapshot) {
-          final videos = snapshot.data ?? const <VideoFile>[];
-          return SizedBox(
-            height: MediaQuery.sizeOf(context).height * .72,
-            child: snapshot.connectionState != ConnectionState.done
-                ? const Center(child: Text('Loading videos…'))
-                : videos.isEmpty
-                ? Center(
-                    child: FilledButton.icon(
-                      onPressed: () => _pickVideoFallback(sheetContext),
-                      icon: const Icon(Icons.folder_open_rounded),
-                      label: const Text('Choose a video file'),
-                    ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                    itemCount: videos.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (_, index) {
-                      final video = videos[index];
-                      return ListTile(
-                        leading: const Icon(Icons.video_file_outlined),
-                        title: Text(
-                          video.name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(video.folderName),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () => Navigator.pop(sheetContext, video),
-                      );
-                    },
-                  ),
-          );
-        },
+      backgroundColor: NovaColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetContext) => VideoToMp3PickerSheet(
+        videosFuture: videosFuture,
+        onPickVideoFile: () => _pickVideoFallback(sheetContext),
       ),
     );
     if (!mounted || selected == null) return;
@@ -206,7 +176,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     if (selectionMode)
                       _VideoSelectionBar(
                         count: selectedVideoIds.length,
-                        allSelected: files.isNotEmpty &&
+                        allSelected:
+                            files.isNotEmpty &&
                             selectedVideoIds.length == files.length,
                         onSelectAll: () => _selectAllVideos(files),
                         onDelete: () => _deleteSelectedVideos(files),
@@ -240,27 +211,47 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         children: [
                           const Row(
                             children: [
-                              Icon(Icons.flash_on_rounded, color: NovaColors.cyan),
+                              Icon(
+                                Icons.flash_on_rounded,
+                                color: NovaColors.cyan,
+                              ),
                               SizedBox(width: 8),
-                              Text('Quick Tools', style: TextStyle(fontWeight: FontWeight.w900)),
+                              Text(
+                                'Quick Tools',
+                                style: TextStyle(fontWeight: FontWeight.w900),
+                              ),
                             ],
                           ),
                           const SizedBox(height: 6),
-                          const Text('Convert, cut, and make the most of your offline media.', style: TextStyle(color: NovaColors.muted, fontSize: 12)),
+                          const Text(
+                            'Convert, cut, and make the most of your offline media.',
+                            style: TextStyle(
+                              color: NovaColors.muted,
+                              fontSize: 12,
+                            ),
+                          ),
                           const SizedBox(height: 10),
                           Wrap(
                             spacing: 8,
                             runSpacing: 8,
                             children: [
                               ActionChip(
-                                avatar: Icon(Icons.audiotrack_rounded, size: 18, color: NovaColors.cyan),
+                                avatar: Icon(
+                                  Icons.audiotrack_rounded,
+                                  size: 18,
+                                  color: NovaColors.cyan,
+                                ),
                                 label: Text('Video to MP3'),
                                 onPressed: () {
                                   _openVideoToMp3();
                                 },
                               ),
                               ActionChip(
-                                avatar: Icon(Icons.content_cut_rounded, size: 18, color: NovaColors.violet),
+                                avatar: Icon(
+                                  Icons.content_cut_rounded,
+                                  size: 18,
+                                  color: NovaColors.violet,
+                                ),
                                 label: Text('Audio Cutter / Ringtone'),
                                 onPressed: _openAudioCutter,
                               ),
@@ -390,7 +381,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           onLongPress: () => _startVideoSelection(files[index]),
                           selected: selectedVideoIds.contains(files[index].id),
                           selectionMode: selectionMode,
-                          onFavorite: () => _toggleVideoFavorite(files[index].id),
+                          onFavorite: () =>
+                              _toggleVideoFavorite(files[index].id),
                           onMore: () => showVideoActions(
                             context,
                             files[index],
@@ -435,7 +427,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final favorite = await mediaPreferences.toggleFavorite(id);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(favorite ? 'Added to Favorites' : 'Removed from Favorites')),
+        SnackBar(
+          content: Text(
+            favorite ? 'Added to Favorites' : 'Removed from Favorites',
+          ),
+        ),
       );
     }
   }
@@ -692,7 +688,7 @@ class _Header extends StatelessWidget {
           ),
           SizedBox(width: 6),
           Text(
-            'v1.1.16',
+            'v1.1.17',
             style: TextStyle(
               color: NovaColors.muted,
               fontSize: 10,
